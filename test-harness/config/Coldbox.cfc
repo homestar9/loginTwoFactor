@@ -63,6 +63,11 @@ component {
         controller
             .getModuleService()
             .registerAndActivateModule( moduleName = request.MODULE_NAME, invocationPath = "moduleroot" );
+
+        // Registered after the module, which is what declares the onTwoFactorEnrolled point.
+        controller
+            .getInterceptorService()
+            .registerInterceptor( interceptorClass = "interceptors.EnrolmentSpy", interceptorName = "EnrolmentSpy" );
     }
 
 }
