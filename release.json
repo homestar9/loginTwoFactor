@@ -1,0 +1,25 @@
+{
+    "runTests":true,
+    "engines":[
+        {
+            "name":"Adobe 2023",
+            "configFile":"server-adobe@2023.json"
+        },
+        {
+            "name":"Boxlang 1",
+            "configFile":"server-boxlang-cfml@1.json"
+        },
+        {
+            "name":"Lucee 6",
+            "configFile":"server-lucee@6.json"
+        }
+    ],
+    "changelog":"CHANGELOG.md",
+    "requires":"3.9.0",
+    "branch":"master",
+    "testRunner":"http://localhost:55731/tests/runner.cfm",
+    "publish":{
+        "forgebox":true,
+        "github":true
+    }
+}
