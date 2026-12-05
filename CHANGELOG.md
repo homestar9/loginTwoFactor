@@ -27,4 +27,19 @@ Keep this comment above [Unreleased]. Release commands use the notes below
 
 ### Added
 
-- Write your changes here as you make them.
+- Authenticator app codes (TOTP, RFC 6238): 6 digits, 30-second steps, one step either
+  side allowed for clock drift, and each code works once.
+- Recovery codes: ten single-use codes, stored as SHA-256 hashes, always offered last.
+- `TwoFactorProvider@loginTwoFactor`, the provider for the `login` module's two-factor
+  step (`login` 3.3.0 or later).
+- `TwoFactorService@loginTwoFactor` for a host's account screens: `getStatus`,
+  `beginEnrolment`, `confirmEnrolment`, `disableMethod`, `regenerateRecoveryCodes` and
+  `resetUser`.
+- A per-user lockout across all methods: 5 wrong codes lock the user for 15 minutes by
+  default.
+- Storage behind `ITwoFactorStorage`, with a SQL storage (the default, Microsoft SQL
+  Server script included) and a memory storage for tests, plus a compliance test hosts
+  can copy for their own storage.
+- Authenticator secrets encrypted with AES-256-GCM, and encryption key rotation:
+  `previousEncryptionKeys`, `reencryptAll()` and `countSecretsByKey()`.
+- The `onTwoFactorEnrolled` interception point, announced when a user turns two-factor on.

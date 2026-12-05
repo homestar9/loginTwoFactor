@@ -1,0 +1,122 @@
+# Building the set-up screen
+
+The module ships no screens. Your application's account area shows a "Security" screen in
+its own style and calls one service:
+
+```cfc
+property name="twoFactor" inject="TwoFactorService@loginTwoFactor";
+```
+
+Every method takes your application's own user object. The module only calls `getId()` on
+it, and `getUsername()` when you do not pass an account name.
+
+The module's GitHub repository has a bare working example in its test harness:
+[`Enrol.cfc`](https://github.com/homestar9/loginTwoFactor/blob/master/test-harness/handlers/Enrol.cfc)
+and its
+[view](https://github.com/homestar9/loginTwoFactor/blob/master/test-harness/views/enrol/index.cfm).
+
+## Turning 2FA on
+
+It takes two steps, because a method is only switched on after the user has proved their
+app works. Otherwise a failed scan would lock them out of their own account.
+
+### Step 1: show the secret
+
+```cfc
+function begin( event, rc, prc ) {
+    var started = twoFactor.beginEnrolment( auth.getUser(), "totp" );
+    // started.secret      the secret as text, for people who cannot scan
+    // started.otpAuthUri  an otpauth:// address to show as a QR code
+    prc.started = started;
+    event.setView( "security/setup" );
+}
+```
+
+Show `otpAuthUri` as a QR code and `secret` as text beside it. The module does not draw
+the QR code. A small browser script such as
+[qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) can draw it without
+the secret leaving the page. Do not send the secret to an outside QR service.
+
+The secret is the user's second factor. Show it on this one screen, never log it, and
+never put it in a URL.
+
+Calling `beginEnrolment()` again before the user finishes creates a new secret and discards
+the old one.
+
+### Step 2: confirm with a code
+
+```cfc
+function confirm( event, rc, prc ) {
+    var result = twoFactor.confirmEnrolment( auth.getUser(), "totp", rc.code );
+
+    if ( !result.confirmed ) {
+        // wrong code: show the same screen again and let them retry
+        return;
+    }
+
+    // result.recoveryCodes holds ten codes. SHOW THEM NOW.
+    prc.recoveryCodes = result.recoveryCodes;
+    event.setView( "security/recoveryCodes" );
+}
+```
+
+The recovery codes cannot be fetched again. Only their hashes are stored. Tell the user to
+save them somewhere safe, and offer a way to print or copy them.
+
+## Showing the current state
+
+```cfc
+var status = twoFactor.getStatus( auth.getUser() );
+```
+
+| Key | Meaning |
+| --- | --- |
+| `enabled` | True when the user must enter a code at login. |
+| `methods.totp.confirmed` | True when an authenticator app is set up. |
+| `methods.totp.pending` | True when set-up was started but not finished. |
+| `recoveryCodesRemaining` | Unused recovery codes. Suggest new ones when this is low. |
+| `locked` | True while the user is locked out after wrong codes. |
+| `lockedUntil` | When the lock ends, in seconds since 1970. 0 when not locked. |
+
+## Other actions
+
+| Call | What it does |
+| --- | --- |
+| `regenerateRecoveryCodes( user )` | Returns ten new recovery codes. The old ones stop working. |
+| `disableMethod( user, "totp" )` | Turns the authenticator app off. As the only real method, this removes all of the user's 2FA data, recovery codes included. |
+| `disableMethod( user, "recovery" )` | Deletes the user's recovery codes and leaves the authenticator on. |
+| `resetUser( user )` | Removes all 2FA data and any lock. For an administrator helping a locked-out user. |
+
+Ask for the user's password again before turning 2FA off or issuing new recovery codes.
+Someone who finds an unlocked computer should not be able to remove the second step.
+
+To move to a new phone, a user turns the authenticator off and sets it up again.
+`beginEnrolment()` refuses while the method is on.
+
+## Errors to handle
+
+These calls throw when the host has made a mistake or the module is not configured. Catch
+the ones that can happen in normal use and show a friendly message.
+
+| Type | Thrown by | Meaning |
+| --- | --- | --- |
+| `loginTwoFactor.AlreadyEnrolled` | `beginEnrolment` | The method is already on. |
+| `loginTwoFactor.MethodDisabled` | `beginEnrolment` | The method is switched off in settings. |
+| `loginTwoFactor.EncryptionKeyProblem` | `beginEnrolment`, `confirmEnrolment`, `reencryptAll` | The encryption key is missing or invalid. Also logged. |
+| `loginTwoFactor.NotEnrolled` | `regenerateRecoveryCodes` | The user has not turned 2FA on. |
+| `loginTwoFactor.UnknownMethod` | several | The method id is not one the module offers. |
+| `loginTwoFactor.InvalidUser` | several | The user has no id, or one longer than 100 characters. |
+
+## Requiring 2FA
+
+The module never forces anyone to turn 2FA on. If some of your users must use it (for
+example administrators), check `getStatus( user ).enabled` after login and send those who
+have not enrolled to your Security screen. We advise against forcing it on ordinary
+members.
+
+## The `onTwoFactorEnrolled` event
+
+Announced each time a user goes from having no 2FA to having it, including after a reset.
+The data is `{ user, userId, methodId }`. Use it to delete the user's remember-me tokens
+(see the README) or to send a "2FA was turned on" email. If your listener throws, the
+error is logged and the user stays enrolled.
