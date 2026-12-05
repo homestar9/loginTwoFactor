@@ -12,8 +12,9 @@
  *    complete implementation, so read it first when writing your own.
  *
  * This file is documentation. The module never checks `implements`; it simply calls these
- * methods. Copy test-harness/tests/resources/ITwoFactorStorageComplianceTest.cfc into your
- * own tests to prove your storage behaves.
+ * methods. To prove your storage behaves, copy ITwoFactorStorageComplianceTest.cfc into
+ * your own tests. It is in the module's GitHub repository under
+ * test-harness/tests/resources/ (the installed package leaves the test harness out).
  *
  * Rules the module keeps, so a storage can rely on them:
  *
@@ -29,8 +30,8 @@
  * a single `UPDATE ... WHERE <condition>` whose affected-row count is the answer. Do not
  * load the record, check it in code and save it back: two requests arriving together would
  * both pass the check. That would let a code be used twice, or let a burst of guesses get
- * past the lockout. With an ORM, use its bulk update with a where clause (in Quick or qb,
- * `.where( ... ).update( ... )`, which returns the row count).
+ * past the lockout. With an ORM or query builder, use its "update where" call and read the
+ * number of rows it changed.
  */
 interface {
 
