@@ -4,7 +4,11 @@
  * requests. This spec proves every engine reports that number, for 1 row and for 0 rows,
  * inside a transaction.
  */
-component extends="tests.resources.BaseSqlSpec" {
+component extends="tests.resources.BaseSpec" {
+
+    boolean function usesDatabase() {
+        return true;
+    }
 
     function run() {
 
