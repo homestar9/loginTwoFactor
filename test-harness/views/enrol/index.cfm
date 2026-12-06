@@ -23,10 +23,20 @@
 
 <cfif prc.flash.keyExists( "secret" ) && len( prc.flash.secret )>
     <h3>1. Add the account to your authenticator app</h3>
-    <p>Choose "enter a setup key" in the app (time based, 6 digits) and type this key:</p>
+    <p>Scan this code with the app:</p>
+    <!--- Drawn in the browser by includes/js/qrcode.js, so the secret goes to no other server. --->
+    <div id="qr" data-testid="qr"></div>
+    <script src="/includes/js/qrcode.js"></script>
+    <script>
+        ( function() {
+            var qr = qrcode( 0, "M" ); // 0 picks the smallest size that fits
+            qr.addData( "#encodeForJavaScript( prc.flash.otpAuthUri )#" );
+            qr.make();
+            document.getElementById( "qr" ).innerHTML = qr.createSvgTag( { cellSize : 5, margin : 20 } );
+        } )();
+    </script>
+    <p>Cannot scan? Choose "enter a setup key" in the app (time based, 6 digits) and type this key:</p>
     <pre>#encodeForHtml( prc.flash.secret )#</pre>
-    <p>A host would draw this address as a QR code instead:</p>
-    <pre>#encodeForHtml( prc.flash.otpAuthUri )#</pre>
 
     <h3>2. Enter the code the app shows</h3>
     <form method="post" action="/enrol/confirm">
