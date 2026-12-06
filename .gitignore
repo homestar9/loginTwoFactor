@@ -1,0 +1,28 @@
+# General Ignores + IDE
+.DS_Store
+settings.xml
+WEB-INF
+.env
+.vscode/
+.idea
+.engine/**
+*.code-workspace
+.claude/**
+
+# logs + tests
+logs/**
+tests/results/**
+test-results/
+
+# commandbox-release build output
+.tmp/
+.artifacts/
+
+# Dependencies
+test-harness/coldbox/**
+test-harness/testbox/**
+test-harness/logs/**
+test-harness/modules/**
+coldbox/*
+testbox/*
+modules/*

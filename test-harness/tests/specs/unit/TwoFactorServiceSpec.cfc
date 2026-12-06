@@ -1,0 +1,614 @@
+/**
+ * TwoFactorService, against memory storage. SqlTwoFactorServiceSpec runs the same specs
+ * against the database.
+ */
+component extends="tests.resources.BaseSpec" {
+
+    /**
+     * buildStorage
+     * Returns the storage the service under test keeps its data in.
+     */
+    private any function buildStorage() {
+        return new loginTwoFactor.models.storage.MemoryTwoFactorStorage();
+    }
+
+    /**
+     * forgetHarnessUsers
+     * Removes anything stored for the harness users, so every spec starts and ends clean
+     * whether or not the storage is rolled back.
+     */
+    private void function forgetHarnessUsers() {
+        var ids = [ "1", "3", "0b6d7c1e-52f4-4a57-9d0e-6f1d2c3b4a59" ];
+        for ( var id in ids ) {
+            storage.deleteUser( id );
+        }
+    }
+
+    function run() {
+
+        describe( "TwoFactorService", function() {
+
+            beforeEach( function() {
+                clock   = { now : T0 };
+                storage = buildStorage();
+                service = buildService( storage, clock );
+                user    = harnessUser();
+                spy     = enrolmentSpy();
+                forgetHarnessUsers();
+            } );
+
+            afterEach( function() {
+                forgetHarnessUsers();
+            } );
+
+            describe( "setting up an authenticator", function() {
+
+                it( "reports a user with nothing set up", function() {
+                    var status = service.getStatus( user );
+
+                    expect( status.enabled ).toBeFalse();
+                    expect( status.methods.totp.confirmed ).toBeFalse();
+                    expect( status.methods.totp.pending ).toBeFalse();
+                    expect( status.recoveryCodesRemaining ).toBe( 0 );
+                    expect( status.locked ).toBeFalse();
+                    expect( service.getActiveMethodIds( user ) ).toBeEmpty();
+                } );
+
+                it( "returns a secret and an otpauth address, and changes nothing at login yet", function() {
+                    var started = service.beginEnrolment( user, "totp" );
+
+                    expect( reFind( "^[A-Z2-7]{32}$", started.secret ) ).toBe( 1 );
+                    expect( started.otpAuthUri ).toInclude( "otpauth://totp/loginTwoFactor%20harness:twofactor%40domain.com?secret=#started.secret#" );
+                    expect( service.getStatus( user ).methods.totp.pending ).toBeTrue();
+                    expect( service.getStatus( user ).enabled ).toBeFalse();
+                    expect( service.getActiveMethodIds( user ) ).toBeEmpty();
+                } );
+
+                it( "uses the account name it is given", function() {
+                    var started = service.beginEnrolment( user, "totp", "Jo" );
+
+                    expect( started.otpAuthUri ).toInclude( "otpauth://totp/loginTwoFactor%20harness:Jo?" );
+                } );
+
+                it( "stores the secret encrypted, with the key's label", function() {
+                    var started = service.beginEnrolment( user, "totp" );
+                    var stored  = storage.getUser( "3" ).methods.totp;
+
+                    expect( stored.secret ).notToInclude( started.secret );
+                    expect( stored.keyLabel ).toBe( service.getCipher().getCurrentLabel() );
+                } );
+
+                it( "does not turn the method on for a wrong code", function() {
+                    var started = service.beginEnrolment( user, "totp" );
+                    var result  = service.confirmEnrolment( user, "totp", wrongCodeAt( started.secret, clock.now ) );
+
+                    expect( result.confirmed ).toBeFalse();
+                    expect( result.recoveryCodes ).toBeEmpty();
+                    expect( service.getStatus( user ).enabled ).toBeFalse();
+                } );
+
+                it( "turns the method on after one correct code and hands over ten recovery codes", function() {
+                    var started = service.beginEnrolment( user, "totp" );
+                    var result  = service.confirmEnrolment( user, "totp", codeAt( started.secret, clock.now ) );
+                    var status  = service.getStatus( user );
+
+                    expect( result.confirmed ).toBeTrue();
+                    expect( result.recoveryCodes.len() ).toBe( 10 );
+                    expect( status.enabled ).toBeTrue();
+                    expect( status.methods.totp.confirmed ).toBeTrue();
+                    expect( status.methods.totp.pending ).toBeFalse();
+                    expect( status.recoveryCodesRemaining ).toBe( 10 );
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "totp", "recovery" ] );
+                } );
+
+                it( "accepts a code typed with a space", function() {
+                    var started = service.beginEnrolment( user, "totp" );
+                    var code    = codeAt( started.secret, clock.now );
+
+                    expect( service.confirmEnrolment( user, "totp", left( code, 3 ) & " " & right( code, 3 ) ).confirmed ).toBeTrue();
+                } );
+
+                it( "does not let the code that confirmed set-up log in as well", function() {
+                    var started = service.beginEnrolment( user, "totp" );
+                    var code    = codeAt( started.secret, clock.now );
+
+                    service.confirmEnrolment( user, "totp", code );
+
+                    expect( service.verifyCode( user, "totp", code ) ).toBeFalse();
+                    clock.now += 30;
+                    expect( service.verifyCode( user, "totp", codeAt( started.secret, clock.now ) ) ).toBeTrue();
+                } );
+
+                it( "replaces an unfinished attempt when set-up is started again", function() {
+                    var first  = service.beginEnrolment( user, "totp" );
+                    var second = service.beginEnrolment( user, "totp" );
+
+                    expect( second.secret ).notToBe( first.secret );
+                    expect( service.confirmEnrolment( user, "totp", codeAt( second.secret, clock.now ) ).confirmed ).toBeTrue();
+                } );
+
+                it( "refuses to start again while the method is on", function() {
+                    enrol( service, user, clock );
+
+                    expect( function() {
+                        service.beginEnrolment( user, "totp" );
+                    } ).toThrow( "loginTwoFactor.AlreadyEnrolled" );
+                    expect( service.confirmEnrolment( user, "totp", "123456" ).confirmed ).toBeFalse();
+                } );
+
+                it( "refuses a method it does not know, and one switched off in settings", function() {
+                    expect( function() {
+                        service.beginEnrolment( user, "carrier-pigeon" );
+                    } ).toThrow( "loginTwoFactor.UnknownMethod" );
+                    expect( function() {
+                        service.beginEnrolment( user, "recovery" );
+                    } ).toThrow( "loginTwoFactor.UnknownMethod" );
+
+                    service.getSettings().methods.totp = false;
+
+                    expect( function() {
+                        service.beginEnrolment( user, "totp" );
+                    } ).toThrow( "loginTwoFactor.MethodDisabled" );
+                } );
+
+                it( "refuses to enrol anyone while there is no encryption key", function() {
+                    var keyless = buildService( storage, clock, "" );
+
+                    expect( function() {
+                        keyless.beginEnrolment( user, "totp" );
+                    } ).toThrow( "loginTwoFactor.EncryptionKeyProblem" );
+                    expect( storage.getUser( "3" ) ).toBeEmpty();
+                } );
+
+                it( "hands over no recovery codes when they are switched off", function() {
+                    service.getSettings().methods.recovery = false;
+
+                    var enrolled = enrol( service, user, clock );
+
+                    expect( enrolled.recoveryCodes ).toBeEmpty();
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "totp" ] );
+                } );
+
+            } );
+
+            describe( "the onTwoFactorEnrolled announcement", function() {
+
+                it( "is made once, when the user becomes enrolled", function() {
+                    var started = service.beginEnrolment( user, "totp" );
+
+                    expect( spy.calls ).toBeEmpty();
+
+                    service.confirmEnrolment( user, "totp", wrongCodeAt( started.secret, clock.now ) );
+
+                    expect( spy.calls ).toBeEmpty();
+
+                    service.confirmEnrolment( user, "totp", codeAt( started.secret, clock.now ) );
+
+                    expect( spy.calls.len() ).toBe( 1 );
+                    expect( spy.calls[ 1 ].userId ).toBe( "3" );
+                    expect( spy.calls[ 1 ].methodId ).toBe( "totp" );
+                } );
+
+                it( "is made again when a user enrols after a reset", function() {
+                    enrol( service, user, clock );
+                    service.resetUser( user );
+                    enrol( service, user, clock );
+
+                    expect( spy.calls.len() ).toBe( 2 );
+                } );
+
+                it( "does not undo the enrolment when a listener throws", function() {
+                    spy.failing = true;
+
+                    var started = service.beginEnrolment( user, "totp" );
+                    var result  = service.confirmEnrolment( user, "totp", codeAt( started.secret, clock.now ) );
+
+                    expect( result.confirmed ).toBeTrue();
+                    expect( result.recoveryCodes.len() ).toBe( 10 );
+                    expect( service.getStatus( user ).enabled ).toBeTrue();
+                } );
+
+            } );
+
+            describe( "user ids", function() {
+
+                it( "are stored as strings, and a whole number never gains a decimal part", function() {
+                    var numbered = new root.models.User();
+
+                    numbered.setId( 42 );
+                    expect( service.idOf( numbered ) ).toBe( "42" );
+                    numbered.setId( "42.0" );
+                    expect( service.idOf( numbered ) ).toBe( "42" );
+                    numbered.setId( javacast( "double", 42 ) );
+                    expect( service.idOf( numbered ) ).toBe( "42" );
+                    numbered.setId( javacast( "long", 42 ) );
+                    expect( service.idOf( numbered ) ).toBe( "42" );
+                    numbered.setId( " abc-1 " );
+                    expect( service.idOf( numbered ) ).toBe( "abc-1" );
+                } );
+
+                it( "work when they are not numbers", function() {
+                    var uuidUser = harnessUser( "uuid@domain.com" );
+                    var enrolled = enrol( service, uuidUser, clock );
+
+                    expect( service.verifyCode( uuidUser, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue();
+                    expect( storage.getUser( "0b6d7c1e-52f4-4a57-9d0e-6f1d2c3b4a59" ) ).notToBeEmpty();
+                    expect( service.getActiveMethodIds( user ) ).toBeEmpty();
+                } );
+
+                it( "treat a user without an id as not enrolled, and refuse to enrol them", function() {
+                    var nobody = new root.models.User();
+
+                    expect( service.getActiveMethodIds( nobody ) ).toBeEmpty();
+                    expect( service.verifyCode( nobody, "totp", "123456" ) ).toBeFalse();
+                    expect( function() {
+                        service.beginEnrolment( nobody, "totp" );
+                    } ).toThrow( "loginTwoFactor.InvalidUser" );
+                } );
+
+            } );
+
+            describe( "checking an authenticator code", function() {
+
+                beforeEach( function() {
+                    enrolled = enrol( service, user, clock );
+                } );
+
+                it( "accepts the current code", function() {
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue();
+                } );
+
+                it( "accepts a code one step early or late, for a phone whose clock is off", function() {
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now + 30 ) ) ).toBeTrue();
+
+                    clock.now += 90;
+
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now - 30 ) ) ).toBeTrue();
+                } );
+
+                it( "refuses a code two steps away", function() {
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now + 60 ) ) ).toBeFalse();
+                } );
+
+                it( "refuses the same code a second time", function() {
+                    var code = codeAt( enrolled.secret, clock.now );
+
+                    expect( service.verifyCode( user, "totp", code ) ).toBeTrue();
+                    expect( service.verifyCode( user, "totp", code ) ).toBeFalse();
+                } );
+
+                it( "refuses an older code once a newer one has been used", function() {
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now + 30 ) ) ).toBeTrue();
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeFalse();
+                } );
+
+                it( "refuses a wrong code, an empty code and a method the user does not have", function() {
+                    expect( service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) ) ).toBeFalse();
+                    expect( service.verifyCode( user, "totp", "" ) ).toBeFalse();
+                    expect( service.verifyCode( user, "totp", "not-the-code" ) ).toBeFalse();
+                    expect( service.verifyCode( user, "sms", codeAt( enrolled.secret, clock.now ) ) ).toBeFalse();
+                } );
+
+                it( "refuses everything for a user who has not enrolled, and stores nothing", function() {
+                    var admin = harnessUser( "admin@domain.com" );
+
+                    expect( service.verifyCode( admin, "totp", "123456" ) ).toBeFalse();
+                    expect( service.verifyCode( admin, "recovery", "aaaa-bbbb-cccc-dddd" ) ).toBeFalse();
+                    expect( storage.getUser( "1" ) ).toBeEmpty();
+                } );
+
+                it( "refuses a user whose set-up was started but never finished", function() {
+                    var admin   = harnessUser( "admin@domain.com" );
+                    var started = service.beginEnrolment( admin, "totp" );
+
+                    expect( service.verifyCode( admin, "totp", codeAt( started.secret, clock.now ) ) ).toBeFalse();
+                    expect( service.getActiveMethodIds( admin ) ).toBeEmpty();
+                } );
+
+                it( "keeps asking an enrolled user for a code after the method is switched off in settings", function() {
+                    service.getSettings().methods.totp = false;
+
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "totp", "recovery" ] );
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue();
+                } );
+
+            } );
+
+            describe( "the lockout", function() {
+
+                beforeEach( function() {
+                    enrolled = enrol( service, user, clock );
+                } );
+
+                it( "refuses a correct code after five wrong ones", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        expect( service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) ) ).toBeFalse();
+                    }
+
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeFalse();
+                    expect( service.getStatus( user ).locked ).toBeTrue();
+                    expect( service.getStatus( user ).lockedUntil ).toBe( clock.now + 900 );
+                } );
+
+                it( "still accepts a correct code as the fifth attempt", function() {
+                    for ( var i = 1; i <= 4; i++ ) {
+                        service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+                    }
+
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue();
+                    expect( service.getStatus( user ).locked ).toBeFalse();
+                } );
+
+                it( "starts counting again after a correct code", function() {
+                    for ( var round = 1; round <= 3; round++ ) {
+                        for ( var i = 1; i <= 4; i++ ) {
+                            service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+                        }
+                        expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue( "round #round#" );
+                        clock.now += 30;
+                    }
+                } );
+
+                it( "counts wrong codes across every method", function() {
+                    for ( var i = 1; i <= 3; i++ ) {
+                        service.verifyCode( user, "recovery", "aaaa-bbbb-cccc-ddd#i#" );
+                    }
+                    for ( var i = 1; i <= 2; i++ ) {
+                        service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+                    }
+
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeFalse();
+                    expect( service.verifyCode( user, "recovery", enrolled.recoveryCodes[ 1 ] ) ).toBeFalse();
+                } );
+
+                it( "lets the user back in with a correct code once the lock has run out", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+                    }
+
+                    clock.now += 899;
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeFalse( "one second before the lock ends" );
+
+                    clock.now += 31;
+                    expect( service.getStatus( user ).locked ).toBeFalse();
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue();
+                    expect( storage.getUser( "3" ).failedCount ).toBe( 0 );
+                } );
+
+                it( "locks again after a single wrong code once a lock has run out", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+                    }
+
+                    clock.now += 900;
+                    service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeFalse();
+                    expect( service.getStatus( user ).locked ).toBeTrue();
+                } );
+
+                it( "does not extend the lock when more codes arrive while locked", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+                    }
+                    var lockedUntil = service.getStatus( user ).lockedUntil;
+
+                    clock.now += 600;
+                    service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+
+                    expect( service.getStatus( user ).lockedUntil ).toBe( lockedUntil );
+                    expect( storage.getUser( "3" ).failedCount ).toBe( 5 );
+                } );
+
+                it( "uses the limits from settings", function() {
+                    service.getSettings().lockout = { maxFailures : 2, minutes : 1 };
+
+                    service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+                    service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeFalse();
+                    expect( service.getStatus( user ).lockedUntil ).toBe( clock.now + 60 );
+                } );
+
+                // Threads use their own database connections, so this cannot run inside the
+                // spec transaction. afterEach removes what it wrote.
+                it( title = "holds when many wrong codes arrive at the same moment", labels = "NoTransaction", body = function() {
+                    var names = [];
+                    // The threads read these from the bundle's variables scope. Passing the
+                    // service as a thread attribute would hand each thread a COPY on Adobe.
+                    burstGuess = wrongCodeAt( enrolled.secret, clock.now );
+
+                    for ( var i = 1; i <= 20; i++ ) {
+                        var name = "burst-#createUUID()#";
+                        names.append( name );
+                        thread name="#name#" action="run" {
+                            variables.service.verifyCode( variables.user, "totp", variables.burstGuess );
+                        }
+                    }
+                    thread action="join" name="#names.toList()#" timeout="30000";
+
+                    // An attempt is only counted when it was allowed to be checked.
+                    expect( storage.getUser( "3" ).failedCount ).toBe( 5 );
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeFalse();
+                } );
+
+                it( "is removed by an administrator reset", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+                    }
+
+                    service.resetUser( user );
+
+                    expect( service.getStatus( user ).enabled ).toBeFalse();
+                    expect( service.getActiveMethodIds( user ) ).toBeEmpty();
+                    expect( storage.getUser( "3" ) ).toBeEmpty();
+                } );
+
+            } );
+
+            describe( "recovery codes", function() {
+
+                beforeEach( function() {
+                    enrolled = enrol( service, user, clock );
+                } );
+
+                it( "each work once", function() {
+                    expect( service.verifyCode( user, "recovery", enrolled.recoveryCodes[ 1 ] ) ).toBeTrue();
+                    expect( service.verifyCode( user, "recovery", enrolled.recoveryCodes[ 1 ] ) ).toBeFalse();
+                    expect( service.getStatus( user ).recoveryCodesRemaining ).toBe( 9 );
+                    expect( service.verifyCode( user, "recovery", enrolled.recoveryCodes[ 2 ] ) ).toBeTrue();
+                } );
+
+                it( "are accepted however they are typed", function() {
+                    var typed = uCase( replace( enrolled.recoveryCodes[ 3 ], "-", " ", "all" ) );
+
+                    expect( service.verifyCode( user, "recovery", typed ) ).toBeTrue();
+                } );
+
+                it( "are not stored in readable form", function() {
+                    var serialised = serializeJSON( storage.getUser( "3" ) ) & serializeJSON( storage.getSecretsByKey( service.getCipher().getCurrentLabel(), 10 ) );
+
+                    expect( serialised ).notToInclude( enrolled.recoveryCodes[ 1 ] );
+                    expect( serialised ).notToInclude( replace( enrolled.recoveryCodes[ 1 ], "-", "", "all" ) );
+                    expect( serialised ).notToInclude( enrolled.secret );
+                } );
+
+                it( "stop being offered when none are left", function() {
+                    for ( var code in enrolled.recoveryCodes ) {
+                        expect( service.verifyCode( user, "recovery", code ) ).toBeTrue();
+                    }
+
+                    expect( service.getStatus( user ).recoveryCodesRemaining ).toBe( 0 );
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "totp" ] );
+                } );
+
+                it( "are replaced as a set, and the old ones stop working", function() {
+                    var fresh = service.regenerateRecoveryCodes( user );
+
+                    expect( fresh.len() ).toBe( 10 );
+                    expect( fresh.find( enrolled.recoveryCodes[ 1 ] ) ).toBe( 0 );
+                    expect( service.verifyCode( user, "recovery", enrolled.recoveryCodes[ 1 ] ) ).toBeFalse();
+                    expect( service.verifyCode( user, "recovery", fresh[ 1 ] ) ).toBeTrue();
+                } );
+
+                it( "cannot be created for a user who has not enrolled", function() {
+                    expect( function() {
+                        service.regenerateRecoveryCodes( harnessUser( "admin@domain.com" ) );
+                    } ).toThrow( "loginTwoFactor.NotEnrolled" );
+                } );
+
+                it( "can be removed while the authenticator stays on", function() {
+                    service.disableMethod( user, "recovery" );
+
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "totp" ] );
+                    expect( service.verifyCode( user, "recovery", enrolled.recoveryCodes[ 1 ] ) ).toBeFalse();
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue();
+                } );
+
+                it( "are removed with everything else when the last real method is disabled", function() {
+                    service.disableMethod( user, "totp" );
+
+                    expect( service.getStatus( user ).enabled ).toBeFalse();
+                    expect( service.getActiveMethodIds( user ) ).toBeEmpty();
+                    expect( service.verifyCode( user, "recovery", enrolled.recoveryCodes[ 1 ] ) ).toBeFalse();
+                    expect( storage.getUser( "3" ) ).toBeEmpty();
+                } );
+
+            } );
+
+            describe( "changing the encryption key", function() {
+
+                beforeEach( function() {
+                    enrolled = enrol( service, user, clock );
+                    labelA   = service.getCipher().getCurrentLabel();
+                    rotated  = buildService( storage, clock, KEY_B, [ KEY_A ] );
+                    labelB   = rotated.getCipher().getCurrentLabel();
+                } );
+
+                it( "still accepts a secret saved under the old key, and moves it to the new key at login", function() {
+                    expect( storage.getUser( "3" ).methods.totp.keyLabel ).toBe( labelA );
+
+                    expect( rotated.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue();
+
+                    expect( storage.getUser( "3" ).methods.totp.keyLabel ).toBe( labelB );
+
+                    var counts = rotated.countSecretsByKey();
+                    expect( counts.len() ).toBe( 1 );
+                    expect( counts[ 1 ].keyLabel ).toBe( labelB );
+                    expect( counts[ 1 ].count ).toBe( 1 );
+                    expect( counts[ 1 ].status ).toBe( "current" );
+
+                    // And it still works afterwards, with the old key gone altogether.
+                    var onlyNew = buildService( storage, clock, KEY_B );
+                    clock.now += 30;
+                    expect( onlyNew.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue();
+                } );
+
+                it( "does not move the secret for a wrong code", function() {
+                    rotated.verifyCode( user, "totp", wrongCodeAt( enrolled.secret, clock.now ) );
+
+                    expect( storage.getUser( "3" ).methods.totp.keyLabel ).toBe( labelA );
+                } );
+
+                it( "moves every secret at once with reencryptAll()", function() {
+                    enrol( service, harnessUser( "uuid@domain.com" ), clock );
+
+                    var before = rotated.countSecretsByKey();
+                    expect( before.len() ).toBe( 1 );
+                    expect( before[ 1 ].keyLabel ).toBe( labelA );
+                    expect( before[ 1 ].count ).toBe( 2 );
+                    expect( before[ 1 ].status ).toBe( "previous" );
+
+                    var result = rotated.reencryptAll();
+                    expect( result.moved ).toBe( 2 );
+                    expect( result.failed ).toBe( 0 );
+
+                    var after = rotated.countSecretsByKey();
+                    expect( after.len() ).toBe( 1 );
+                    expect( after[ 1 ].keyLabel ).toBe( labelB );
+                    expect( after[ 1 ].count ).toBe( 2 );
+
+                    expect( rotated.reencryptAll().moved ).toBe( 0 );
+                    expect( rotated.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue();
+                } );
+
+                it( "reports a secret it cannot read, leaves it alone and still finishes", function() {
+                    enrol( service, harnessUser( "uuid@domain.com" ), clock );
+                    var damaged = storage.getUser( "3" ).methods.totp.secret;
+                    storage.updateSecret( "3", "totp", damaged, "1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", labelA );
+
+                    var result = rotated.reencryptAll();
+
+                    expect( result.moved ).toBe( 1 );
+                    expect( result.failed ).toBe( 1 );
+                    expect( storage.getUser( "3" ).methods.totp.keyLabel ).toBe( labelA );
+                } );
+
+                it( "refuses the login, without counting it, when the key a secret needs is gone", function() {
+                    var keyGone = buildService( storage, clock, KEY_B );
+
+                    expect( function() {
+                        keyGone.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) );
+                    } ).toThrow( "loginTwoFactor.EncryptionKeyProblem" );
+
+                    // The user is still asked for a code: a missing key never turns two-factor off.
+                    expect( keyGone.getActiveMethodIds( user ) ).toBe( [ "totp", "recovery" ] );
+                    expect( storage.getUser( "3" ).failedCount ).toBe( 0 );
+                    expect( keyGone.countSecretsByKey()[ 1 ].status ).toBe( "unknown" );
+                    // Recovery codes do not depend on the key, so they still work.
+                    expect( keyGone.verifyCode( user, "recovery", enrolled.recoveryCodes[ 1 ] ) ).toBeTrue();
+                } );
+
+                it( "refuses reencryptAll() while there is no current key", function() {
+                    expect( function() {
+                        buildService( storage, clock, "" ).reencryptAll();
+                    } ).toThrow( "loginTwoFactor.EncryptionKeyProblem" );
+                } );
+
+            } );
+
+        } );
+
+    }
+
+}
