@@ -32,10 +32,24 @@ function begin( event, rc, prc ) {
 }
 ```
 
-Show `otpAuthUri` as a QR code and `secret` as text beside it. The module does not draw
-the QR code. A small browser script such as
-[qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) can draw it without
-the secret leaving the page. Do not send the secret to an outside QR service.
+Show `otpAuthUri` as a QR code and `secret` as text beside it, for people who cannot
+scan. The module does not draw the QR code. Draw it in the browser with a script you host
+yourself, so the secret goes to no other server. Do not send it to an outside QR service.
+
+With [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (one file, MIT
+licence) saved in your application as `/includes/js/qrcode.js`:
+
+```cfm
+<div id="qr"></div>
+<script src="/includes/js/qrcode.js"></script>
+<script>
+    var qr = qrcode( 0, "M" ); // 0 picks the smallest size that fits
+    qr.addData( "#encodeForJavaScript( prc.started.otpAuthUri )#" );
+    qr.make();
+    document.getElementById( "qr" ).innerHTML = qr.createSvgTag( { cellSize : 5, margin : 20 } );
+</script>
+<p>Cannot scan? Enter this key in the app: #encodeForHtml( prc.started.secret )#</p>
+```
 
 The secret is the user's second factor. Show it on this one screen, never log it, and
 never put it in a URL.

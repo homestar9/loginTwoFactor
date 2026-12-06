@@ -38,7 +38,12 @@ A change is not finished until that passes on all three.
 ## Try it with a real authenticator app
 
 Start a server and open `http://localhost:55731/enrol`. The page sets up the harness user
-`twofactor@domain.com` (password `twoFactorPassword`). Then log in at `/login/`.
+`twofactor@domain.com` (password `twoFactorPassword`) and shows a QR code to scan. Then log
+in at `/login/`.
+
+The QR code is drawn by `test-harness/includes/js/qrcode.js`, a copy of
+[qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4 (MIT). It is
+part of the harness only and is not in the installed package.
 
 ## Releasing
 
