@@ -1,0 +1,89 @@
+{
+    "name":"loginTwoFactor",
+    "version":"0.1.0",
+    "author":"Angry Sam Productions, Inc.",
+    "location":"forgeboxStorage",
+    "homepage":"https://github.com/homestar9/loginTwoFactor",
+    "documentation":"https://github.com/homestar9/loginTwoFactor",
+    "repository":{
+        "type":"git",
+        "url":"https://github.com/homestar9/loginTwoFactor"
+    },
+    "bugs":"https://github.com/homestar9/loginTwoFactor/issues",
+    "changelog":"https://github.com/homestar9/loginTwoFactor/blob/master/CHANGELOG.md",
+    "slug":"loginTwoFactor",
+    "shortDescription":"Two-factor authentication (2FA) for the login module: authenticator app codes and recovery codes",
+    "description":"A ColdBox module that supplies two-factor authentication (2FA) methods for the login module: authenticator app codes (TOTP), recovery codes, per-user lockout, pluggable storage and encryption key rotation. No dependencies.",
+    "type":"modules",
+    "keywords":[
+        "2FA",
+        "two-factor",
+        "two factor authentication",
+        "MFA",
+        "TOTP",
+        "authenticator",
+        "recovery codes",
+        "login",
+        "security"
+    ],
+    "private":false,
+    "license":[
+        {
+            "type":"MIT",
+            "url":"https://github.com/homestar9/loginTwoFactor/blob/master/LICENSE.md"
+        }
+    ],
+    "dependencies":{},
+    "devDependencies":{},
+    "installPaths":{},
+    "ignore":[
+        "**/.*",
+        "/build/",
+        "/modules/",
+        "/resources/",
+        "/webpack.config.js",
+        "/vite.config.js",
+        "/vitest.config.js",
+        "/docker-compose.yml",
+        "/tests/",
+        "/test-harness/",
+        "/test-results/",
+        "/temp/",
+        "/plans/",
+        "/server*.json",
+        "/*.code-workspace",
+        "/AGENTS.md",
+        "/CLAUDE.md",
+        "/DEVNOTES.md",
+        "/RELEASE.md",
+        "/node_modules/",
+        "/package.json",
+        "/package-lock.json",
+        "**/*.bak",
+        "**/*.zip",
+        "**/*.tar",
+        "**/*.tar.gz",
+        "**/*.tgz",
+        "**/*.7z",
+        "**/*.rar"
+    ],
+    "scripts":{
+        "install:dependencies":"install && cd test-harness && install",
+        "start:boxlang":"server start serverConfigFile=server-boxlang-cfml@1.json",
+        "start:lucee6":"server start serverConfigFile=server-lucee@6.json",
+        "start:2023":"server start serverConfigFile=server-adobe@2023.json",
+        "stop:boxlang":"server stop serverConfigFile=server-boxlang-cfml@1.json",
+        "stop:lucee6":"server stop serverConfigFile=server-lucee@6.json",
+        "stop:2023":"server stop serverConfigFile=server-adobe@2023.json",
+        "logs:boxlang":"server log serverConfigFile=server-boxlang-cfml@1.json",
+        "logs:lucee6":"server log serverConfigFile=server-lucee@6.json --follow",
+        "logs:2023":"server log serverConfigFile=server-adobe@2023.json --follow",
+        "forget:boxlang":"server forget serverConfigFile=server-boxlang-cfml@1.json",
+        "forget:lucee6":"server forget serverConfigFile=server-lucee@6.json",
+        "forget:2023":"server forget serverConfigFile=server-adobe@2023.json",
+        "test:engines":"release test"
+    },
+    "testbox":{
+        "runner":"http://localhost:55731/tests/runner.cfm"
+    }
+}

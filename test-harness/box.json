@@ -1,0 +1,24 @@
+{
+    "name":"loginTwoFactor Test Harness",
+    "version":"0.0.0",
+    "slug":"logintwofactor-test-harness",
+    "private":true,
+    "shortDescription":"ColdBox app whose only job is to load the loginTwoFactor module beside login and run its TestBox suite",
+    "dependencies":{
+        "coldbox":"^8.0.0"
+    },
+    "devDependencies":{
+        "testbox":"^7",
+        "login@homestar9":"^3.3.0"
+    },
+    "installPaths":{
+        "coldbox":"coldbox/",
+        "testbox":"testbox/",
+        "login":"modules/login/",
+        "login@homestar9":"modules/login/"
+    },
+    "testbox":{
+        "runner":"http://localhost:55731/tests/runner.cfm"
+    },
+    "reinitWatchDirectory":"../"
+}
