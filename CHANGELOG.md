@@ -25,6 +25,8 @@ Keep this comment above [Unreleased]. Release commands use the notes below
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-06
+
 ### Added
 
 - Authenticator app codes (TOTP, RFC 6238): 6 digits, 30-second steps, one step either
