@@ -7,7 +7,8 @@ Guidance for AI agents working in this repository.
 `loginTwoFactor` is a ColdBox module that supplies the two-factor methods for the `login`
 module: authenticator app codes (TOTP) and recovery codes. `login` owns the code page and
 the flow; this module owns the codes. The design and the reason for each decision are in
-`plans/preliminary-plan.md`. Read it before changing behaviour.
+`plans/preliminary-plan.md`, a local file that is kept out of git. Read it before changing
+behaviour when it is present.
 
 Email and SMS codes are phase 3 (L2FA-3). The settings, the sender interface and the send
 limit for them are deliberately absent.
