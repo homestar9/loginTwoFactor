@@ -25,6 +25,8 @@ Keep this comment above [Unreleased]. Release commands use the notes below
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Added
 
 - `canEnrol( methodId )` on `TwoFactorService`. It says whether set-up is possible right now:
