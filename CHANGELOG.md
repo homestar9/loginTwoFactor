@@ -25,6 +25,23 @@ Keep this comment above [Unreleased]. Release commands use the notes below
 
 ## [Unreleased]
 
+### Added
+
+- `canEnrol( methodId )` on `TwoFactorService`. It says whether set-up is possible right now:
+  the method is switched on and the encryption key is usable. Check it before offering set-up
+  or before requiring anyone to enrol.
+
+### Changed
+
+- The set-up guide (`docs/enrolment-screens.md`) now says to keep an unfinished set-up in the
+  server-side session, never to use `disableMethod()` as "cancel", and that turning 2FA on does
+  not end other logged-in sessions. The test harness's set-up page follows it.
+
+### Fixed
+
+- `regenerateRecoveryCodes()` made new codes even when `methods.recovery` was off. It now
+  throws `loginTwoFactor.MethodDisabled`.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

@@ -86,6 +86,29 @@ component singleton accessors="true" {
     }
 
     /**
+     * canEnrol
+     *
+     * Returns true when beginEnrolment() could set this method up right now: the method is
+     * one this module offers, it is switched on in settings and, for "totp", the
+     * encryptionKey setting holds a usable key. Use it to decide whether to offer set-up,
+     * and before requiring anyone to enrol: a host that forces enrolment while this is false
+     * leaves users on a screen they cannot finish.
+     *
+     * It never throws and never reads the storage.
+     *
+     * @methodId The method to check. Only "totp" today.
+     */
+    boolean function canEnrol( required string methodId ) {
+        if ( !variables.REAL_METHODS.findNoCase( arguments.methodId ) ) {
+            return false;
+        }
+        if ( !variables.settings.methods.keyExists( arguments.methodId ) || !variables.settings.methods[ arguments.methodId ] ) {
+            return false;
+        }
+        return variables.cipher.isReady();
+    }
+
+    /**
      * beginEnrolment
      *
      * Starts setting up a method. For "totp" it creates a new secret and returns
@@ -240,12 +263,19 @@ component singleton accessors="true" {
      * Replaces the user's recovery codes and returns the new ones. The old codes stop
      * working. Show the new codes now; they cannot be fetched again.
      *
-     * Throws `loginTwoFactor.NotEnrolled` when the user has no confirmed method, because
-     * recovery codes are only a fallback for one.
+     * Throws:
+     *  - `loginTwoFactor.MethodDisabled` the `methods.recovery` setting is off
+     *  - `loginTwoFactor.NotEnrolled`    the user has no confirmed method; recovery codes
+     *                                    are only a fallback for one
+     *  - `loginTwoFactor.InvalidUser`    the user has no usable id
      *
      * @user The host's user object.
      */
     array function regenerateRecoveryCodes( required any user ) {
+        if ( !variables.settings.methods.recovery ) {
+            throw( type = "loginTwoFactor.MethodDisabled", message = "Recovery codes are switched off in the loginTwoFactor settings." );
+        }
+
         var userId  = requireId( arguments.user );
         var storage = getStorageInstance();
 

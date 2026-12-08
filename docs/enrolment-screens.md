@@ -57,6 +57,18 @@ never put it in a URL.
 Calling `beginEnrolment()` again before the user finishes creates a new secret and discards
 the old one.
 
+Call `canEnrol( "totp" )` first to decide whether to offer the "Set up" button at all. It is
+false when the method is switched off or the encryption key is missing or invalid, and it
+never throws.
+
+#### Keeping the secret between requests
+
+If the set-up page redirects (for example after a wrong code), keep `started` in the
+server-side session and clear it once the code is confirmed. Do not put the secret in a
+hidden form field or a URL. Make "Set up" always call `beginEnrolment()`, never re-show a
+secret from an earlier visit. A fresh secret each time means someone who briefly had the
+user's session cannot plant a secret of their own for the user to scan later.
+
 ### Step 2: confirm with a code
 
 ```cfc
@@ -107,6 +119,15 @@ Someone who finds an unlocked computer should not be able to remove the second s
 To move to a new phone, a user turns the authenticator off and sets it up again.
 `beginEnrolment()` refuses while the method is on.
 
+Do not offer `disableMethod()` as a "cancel set-up" button. It also deletes a method that is
+already confirmed, so it would turn 2FA off without the password check above. There is
+nothing to cancel: an unfinished set-up is never asked for at login, and the next
+`beginEnrolment()` replaces it.
+
+Turning 2FA on does not end the user's other logged-in sessions. Only remember-me tokens
+need deleting (see the `onTwoFactorEnrolled` event below). End other sessions yourself if
+your application can.
+
 ## Errors to handle
 
 These calls throw when the host has made a mistake or the module is not configured. Catch
@@ -115,7 +136,7 @@ the ones that can happen in normal use and show a friendly message.
 | Type | Thrown by | Meaning |
 | --- | --- | --- |
 | `loginTwoFactor.AlreadyEnrolled` | `beginEnrolment` | The method is already on. |
-| `loginTwoFactor.MethodDisabled` | `beginEnrolment` | The method is switched off in settings. |
+| `loginTwoFactor.MethodDisabled` | `beginEnrolment`, `regenerateRecoveryCodes` | The method (or recovery codes) is switched off in settings. |
 | `loginTwoFactor.EncryptionKeyProblem` | `beginEnrolment`, `confirmEnrolment`, `reencryptAll` | The encryption key is missing or invalid. Also logged. |
 | `loginTwoFactor.NotEnrolled` | `regenerateRecoveryCodes` | The user has not turned 2FA on. |
 | `loginTwoFactor.UnknownMethod` | several | The method id is not one the module offers. |
@@ -125,7 +146,8 @@ the ones that can happen in normal use and show a friendly message.
 
 The module never forces anyone to turn 2FA on. If some of your users must use it (for
 example administrators), check `getStatus( user ).enabled` after login and send those who
-have not enrolled to your Security screen. We advise against forcing it on ordinary
+have not enrolled to your Security screen. Only do this while `canEnrol( "totp" )` is true.
+Otherwise a missing key leaves them on a screen they cannot finish. We advise against forcing it on ordinary
 members.
 
 ## The `onTwoFactorEnrolled` event

@@ -39,8 +39,9 @@ app is still asked for a code, because quietly removing someone's second step wo
 their account protected by a password alone. To remove it for one user, call
 `disableMethod( user, "totp" )` or `resetUser( user )`.
 
-`methods.recovery = false` means users who turn 2FA on get no recovery codes. A user who
-then loses their phone needs an administrator to reset them.
+`methods.recovery = false` means users who turn 2FA on get no recovery codes, and
+`regenerateRecoveryCodes()` refuses to make new ones. Codes a user already holds keep
+working. A user who loses their phone needs an administrator to reset them.
 
 ## Memory storage
 
