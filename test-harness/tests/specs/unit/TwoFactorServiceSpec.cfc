@@ -160,6 +160,21 @@ component extends="tests.resources.BaseSpec" {
                     expect( storage.getUser( "3" ) ).toBeEmpty();
                 } );
 
+                it( "says set-up is possible when the method is on and the key is usable", function() {
+                    expect( service.canEnrol( "totp" ) ).toBeTrue();
+                } );
+
+                it( "says set-up is not possible without a usable key, for a method switched off, or one it does not know", function() {
+                    expect( buildService( storage, clock, "" ).canEnrol( "totp" ) ).toBeFalse();
+                    expect( buildService( storage, clock, "bm90IGEga2V5" ).canEnrol( "totp" ) ).toBeFalse();
+                    expect( service.canEnrol( "recovery" ) ).toBeFalse();
+                    expect( service.canEnrol( "carrier-pigeon" ) ).toBeFalse();
+
+                    service.getSettings().methods.totp = false;
+
+                    expect( service.canEnrol( "totp" ) ).toBeFalse();
+                } );
+
                 it( "hands over no recovery codes when they are switched off", function() {
                     service.getSettings().methods.recovery = false;
 
@@ -495,6 +510,15 @@ component extends="tests.resources.BaseSpec" {
                     expect( function() {
                         service.regenerateRecoveryCodes( harnessUser( "admin@domain.com" ) );
                     } ).toThrow( "loginTwoFactor.NotEnrolled" );
+                } );
+
+                it( "cannot be created while they are switched off, and the old ones keep working", function() {
+                    service.getSettings().methods.recovery = false;
+
+                    expect( function() {
+                        service.regenerateRecoveryCodes( user );
+                    } ).toThrow( "loginTwoFactor.MethodDisabled" );
+                    expect( service.verifyCode( user, "recovery", enrolled.recoveryCodes[ 1 ] ) ).toBeTrue();
                 } );
 
                 it( "can be removed while the authenticator stays on", function() {

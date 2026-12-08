@@ -19,23 +19,28 @@ component {
      * @prc   The private request collection.
      */
     function index( event, rc, prc ) {
-        prc.user   = harnessUser();
-        prc.status = twoFactor.getStatus( prc.user );
-        prc.flash  = flash.get( "enrol", {} );
+        prc.user    = harnessUser();
+        prc.status  = twoFactor.getStatus( prc.user );
+        prc.flash   = flash.get( "enrol", {} );
+        // The unfinished set-up lives in the session, never in a form field or URL.
+        prc.started = {};
+        if ( prc.status.methods.totp.pending && session.keyExists( "enrolStarted" ) ) {
+            prc.started = session.enrolStarted;
+        }
         event.setView( "enrol/index" );
     }
 
     /**
      * begin
-     * Starts set-up and shows the secret.
+     * Starts set-up and keeps the secret in the session for the set-up page.
      *
      * @event The request context.
      * @rc    The request collection.
      * @prc   The private request collection.
      */
     function begin( event, rc, prc ) {
-        var started = twoFactor.beginEnrolment( harnessUser(), "totp" );
-        flash.put( "enrol", { "secret" : started.secret, "otpAuthUri" : started.otpAuthUri } );
+        var started          = twoFactor.beginEnrolment( harnessUser(), "totp" );
+        session.enrolStarted = { "secret" : started.secret, "otpAuthUri" : started.otpAuthUri };
         relocate( "enrol" );
     }
 
@@ -49,12 +54,12 @@ component {
      */
     function confirm( event, rc, prc ) {
         var result = twoFactor.confirmEnrolment( harnessUser(), "totp", event.getValue( "code", "" ) );
-        flash.put(
-            "enrol",
-            result.confirmed
-                ? { "recoveryCodes" : result.recoveryCodes }
-                : { "error" : "That code was not accepted. Check the app and try again.", "secret" : event.getValue( "secret", "" ), "otpAuthUri" : event.getValue( "otpAuthUri", "" ) }
-        );
+        if ( result.confirmed ) {
+            structDelete( session, "enrolStarted" );
+            flash.put( "enrol", { "recoveryCodes" : result.recoveryCodes } );
+        } else {
+            flash.put( "enrol", { "error" : "That code was not accepted. Check the app and try again." } );
+        }
         relocate( "enrol" );
     }
 
@@ -68,6 +73,7 @@ component {
      */
     function reset( event, rc, prc ) {
         twoFactor.resetUser( harnessUser() );
+        structDelete( session, "enrolStarted" );
         relocate( "enrol" );
     }
 

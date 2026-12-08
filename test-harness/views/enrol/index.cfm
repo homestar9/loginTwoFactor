@@ -21,7 +21,7 @@
     Wait for the app to show a new code first: the code that confirmed set-up cannot be used again.</p>
 </cfif>
 
-<cfif prc.flash.keyExists( "secret" ) && len( prc.flash.secret )>
+<cfif prc.started.keyExists( "secret" )>
     <h3>1. Add the account to your authenticator app</h3>
     <p>Scan this code with the app:</p>
     <!--- Drawn in the browser by includes/js/qrcode.js, so the secret goes to no other server. --->
@@ -30,18 +30,16 @@
     <script>
         ( function() {
             var qr = qrcode( 0, "M" ); // 0 picks the smallest size that fits
-            qr.addData( "#encodeForJavaScript( prc.flash.otpAuthUri )#" );
+            qr.addData( "#encodeForJavaScript( prc.started.otpAuthUri )#" );
             qr.make();
             document.getElementById( "qr" ).innerHTML = qr.createSvgTag( { cellSize : 5, margin : 20 } );
         } )();
     </script>
     <p>Cannot scan? Choose "enter a setup key" in the app (time based, 6 digits) and type this key:</p>
-    <pre>#encodeForHtml( prc.flash.secret )#</pre>
+    <pre>#encodeForHtml( prc.started.secret )#</pre>
 
     <h3>2. Enter the code the app shows</h3>
     <form method="post" action="/enrol/confirm">
-        <input type="hidden" name="secret" value="#encodeForHtmlAttribute( prc.flash.secret )#">
-        <input type="hidden" name="otpAuthUri" value="#encodeForHtmlAttribute( prc.flash.otpAuthUri )#">
         <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" autofocus>
         <button type="submit">Confirm</button>
     </form>
