@@ -25,6 +25,8 @@ Keep this comment above [Unreleased]. Release commands use the notes below
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
 ### Upgrading from 0.x
 
 1. Run `install/schema/sqlserver.sql` again, **then** deploy this version. The script adds
