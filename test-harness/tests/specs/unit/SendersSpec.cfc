@@ -1,6 +1,7 @@
 /**
  * The shipped senders: MailSender (through cbmailservices, kept in memory by the harness)
- * and TwilioSender (only the request it would send; nothing goes to Twilio).
+ * and TwilioSender (the request it builds, and, when Twilio test credentials are set in
+ * .env, the reply from Twilio's real API).
  */
 component extends="tests.resources.BaseSpec" {
 
@@ -20,6 +21,21 @@ component extends="tests.resources.BaseSpec" {
         copy.append( arguments.settings );
         sender.$property( propertyName = "settings", mock = copy );
         return sender;
+    }
+
+    /**
+     * twilioTestCredentials
+     *
+     * Twilio test credentials from .env (TWILIO_TEST_ACCOUNT_SID, TWILIO_TEST_AUTH_TOKEN), or
+     * empty strings. Test credentials reach Twilio's real API, which checks the request and
+     * replies, but sends nothing and charges nothing.
+     */
+    private struct function twilioTestCredentials() {
+        var env = new coldbox.system.core.delegates.Env();
+        return {
+            "accountSid" : trim( env.getSystemSetting( "TWILIO_TEST_ACCOUNT_SID", "" ) ),
+            "authToken"  : trim( env.getSystemSetting( "TWILIO_TEST_AUTH_TOKEN", "" ) )
+        };
     }
 
     function run() {
@@ -109,6 +125,31 @@ component extends="tests.resources.BaseSpec" {
             } );
 
         } );
+
+        // Skipped unless .env has Twilio TEST credentials. Twilio's magic numbers: sending from
+        // +15005550006 succeeds; sending to +15005550001 is refused as an invalid number.
+        var credentials = twilioTestCredentials();
+        describe(
+            title = "TwilioSender against Twilio's test API",
+            skip  = !len( credentials.accountSid ) || !len( credentials.authToken ),
+            body  = function() {
+
+                beforeEach( function() {
+                    var twilio = twilioTestCredentials();
+                    twilio.from = "+15005550006";
+                    sender      = buildSender( "loginTwoFactor.models.senders.TwilioSender", { "twilio" : twilio } );
+                } );
+
+                it( "is accepted by Twilio for a valid number", function() {
+                    expect( sender.send( harnessUser(), "sms", "+14155552671", "024681" ) ).toBeTrue();
+                } );
+
+                it( "returns false when Twilio refuses the number", function() {
+                    expect( sender.send( harnessUser(), "sms", "+15005550001", "024681" ) ).toBeFalse();
+                } );
+
+            }
+        );
 
     }
 

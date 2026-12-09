@@ -15,6 +15,11 @@ box run-script install:dependencies
 Copy `.env.example` to `.env` and fill in the database details. The tests create the three
 `twoFactor*` tables in that database when they are missing, and touch nothing else.
 
+Optionally, set `TWILIO_TEST_ACCOUNT_SID` and `TWILIO_TEST_AUTH_TOKEN` to your Twilio
+**test** credentials (Console, Account, API keys & tokens). `SendersSpec` then sends through
+Twilio's real API, which checks the request but sends no text and charges nothing. Without
+them those specs are skipped. Restart the server after changing `.env`.
+
 ## Run the tests
 
 Every engine uses the same port, so only one can run at a time.
