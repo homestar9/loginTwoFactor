@@ -40,7 +40,13 @@ component {
 
         variables.moduleSettings = {
             cbAuth : { userServiceClass : "UserService" },
-            login  : {
+            // Mail is kept in memory, never sent. Specs read emailed codes from it.
+            cbmailservices : {
+                defaultProtocol : "default",
+                mailers         : { "default" : { class : "InMemory" } },
+                defaults        : { from : "harness@example.com" }
+            },
+            cblogin : {
                 auditService : "MemoryLoginAuditService",
                 twoFactor    : { provider : "CompliantProvider" }
             },
@@ -50,7 +56,11 @@ component {
                 storage       : "MemoryTwoFactorStorage@loginTwoFactor",
                 // A throwaway key for the harness only: generateSecretKey( "AES", 256 ).
                 encryptionKey : "q0V1Nn0cQmJ8m2c4mXkq1mE0Jc0l8B7b0cT5V8n9y3U=",
-                issuer        : "loginTwoFactor harness"
+                issuer        : "loginTwoFactor harness",
+                // Email goes through the shipped MailSender into cbmailservices' memory
+                // mailer. Texts go to CapturingSender, which records them and sends nothing.
+                methods       : { email : true, sms : true },
+                senders       : { sms : "CapturingSender" }
             }
         };
 

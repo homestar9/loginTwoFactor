@@ -9,13 +9,12 @@
     },
     "devDependencies":{
         "testbox":"^7",
-        "login@homestar9":"^3.3.0"
+        "cblogin":"^4.0.0"
     },
     "installPaths":{
         "coldbox":"coldbox/",
         "testbox":"testbox/",
-        "login":"modules/login/",
-        "login@homestar9":"modules/login/"
+        "cblogin":"modules/cblogin/"
     },
     "testbox":{
         "runner":"http://localhost:55731/tests/runner.cfm"

@@ -1,5 +1,5 @@
 /**
- * The test harness application: a small ColdBox app that loads `login` (installed under
+ * The test harness application: a small ColdBox app that loads `cblogin` (installed under
  * modules/) and the loginTwoFactor module from the repo root.
  */
 component {
@@ -30,7 +30,7 @@ component {
 
     this.mappings[ "/moduleroot" ]             = moduleRootPath;
     this.mappings[ "/#request.MODULE_NAME#" ]  = modulePath;
-    this.mappings[ "/login" ]                  = COLDBOX_APP_ROOT_PATH & "modules/login";
+    this.mappings[ "/cblogin" ]                = COLDBOX_APP_ROOT_PATH & "modules/cblogin";
 
     public boolean function onApplicationStart() {
         application.cbBootstrap = new coldbox.system.Bootstrap( COLDBOX_CONFIG_FILE, COLDBOX_APP_ROOT_PATH, COLDBOX_APP_KEY, COLDBOX_APP_MAPPING );

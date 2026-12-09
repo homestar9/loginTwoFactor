@@ -2,13 +2,15 @@
  * TwoFactorService
  *
  * Everything a host's account screens need to turn two-factor on and off, and the checks
- * behind the login step. It knows nothing about the `login` module, so it can be used
+ * behind the login step. It knows nothing about the `cblogin` module, so it can be used
  * without it (for example from an API).
  *
  * Words used here:
  *
- *  - A "real" method proves the user has something: today only "totp" (an authenticator
- *    app). Recovery codes are the fallback and never count as a real method.
+ *  - A "real" method proves the user has something: "totp" (an authenticator app), "sms"
+ *    (a phone that receives texts) or "email" (a mailbox). Recovery codes are the fallback
+ *    and never count as a real method.
+ *  - A "sent" method is one where the module sends the code: "sms" and "email".
  *  - A method is "pending" after beginEnrolment() and "confirmed" after the user has typed
  *    one correct code. Only a confirmed method is asked for at login.
  *  - A user is "enrolled" when they have at least one confirmed real method.
@@ -23,6 +25,7 @@ component singleton accessors="true" {
     property name="interceptorService" inject="coldbox:interceptorService";
     property name="totp"               inject="Totp@loginTwoFactor";
     property name="recoveryCodes"      inject="RecoveryCodes@loginTwoFactor";
+    property name="sentCodes"          inject="SentCodes@loginTwoFactor";
     property name="cipher"             inject="SecretCipher@loginTwoFactor";
     property name="log"                inject="logbox:logger:{this}";
 
@@ -32,7 +35,9 @@ component singleton accessors="true" {
      */
     property name="storage";
 
-    variables.REAL_METHODS = [ "totp" ];
+    // Best first: the order methods are offered at login.
+    variables.REAL_METHODS = [ "totp", "sms", "email" ];
+    variables.SENT_METHODS = [ "sms", "email" ];
 
     /**
      * getStatus
@@ -41,11 +46,13 @@ component singleton accessors="true" {
      *
      * {
      *     enabled                : true when the user must enter a code at login,
-     *     methods                : { totp : { confirmed, pending } },
+     *     methods                : { totp, sms, email : { confirmed, pending, destination } },
      *     recoveryCodesRemaining : unused recovery codes,
      *     locked                 : true while the user is locked out after wrong codes,
      *     lockedUntil            : when the lock ends, in seconds since 1970 (0 = not locked)
      * }
+     *
+     * `destination` is the masked address or number ("d***@example.com", "**** 42", with bullets), or "".
      *
      * @user The host's user object.
      */
@@ -61,7 +68,7 @@ component singleton accessors="true" {
         };
 
         for ( var methodId in variables.REAL_METHODS ) {
-            status.methods[ methodId ] = { "confirmed" : false, "pending" : false };
+            status.methods[ methodId ] = { "confirmed" : false, "pending" : false, "destination" : "" };
         }
 
         if ( record.isEmpty() ) {
@@ -70,8 +77,10 @@ component singleton accessors="true" {
 
         for ( var methodId in variables.REAL_METHODS ) {
             if ( record.methods.keyExists( methodId ) ) {
-                status.methods[ methodId ].confirmed = record.methods[ methodId ].confirmedAt > 0;
-                status.methods[ methodId ].pending   = record.methods[ methodId ].confirmedAt == 0;
+                var method = record.methods[ methodId ];
+                status.methods[ methodId ].confirmed   = method.confirmedAt > 0;
+                status.methods[ methodId ].pending     = method.confirmedAt == 0;
+                status.methods[ methodId ].destination = variables.sentCodes.mask( methodId, destinationOf( method ) );
             }
         }
 
@@ -89,21 +98,21 @@ component singleton accessors="true" {
      * canEnrol
      *
      * Returns true when beginEnrolment() could set this method up right now: the method is
-     * one this module offers, it is switched on in settings and, for "totp", the
-     * encryptionKey setting holds a usable key. Use it to decide whether to offer set-up,
-     * and before requiring anyone to enrol: a host that forces enrolment while this is false
-     * leaves users on a screen they cannot finish.
+     * one this module offers and it is switched on in settings. For "totp" the encryptionKey
+     * setting must also hold a usable key; for "sms" and "email" the sender must be ready.
+     * Use it to decide whether to offer set-up, and before requiring anyone to enrol: a host
+     * that forces enrolment while this is false leaves users on a screen they cannot finish.
      *
      * It never throws and never reads the storage.
      *
-     * @methodId The method to check. Only "totp" today.
+     * @methodId The method to check: "totp", "sms" or "email".
      */
     boolean function canEnrol( required string methodId ) {
-        if ( !variables.REAL_METHODS.findNoCase( arguments.methodId ) ) {
+        if ( !variables.REAL_METHODS.findNoCase( arguments.methodId ) || !isSwitchedOn( arguments.methodId ) ) {
             return false;
         }
-        if ( !variables.settings.methods.keyExists( arguments.methodId ) || !variables.settings.methods[ arguments.methodId ] ) {
-            return false;
+        if ( isSentMethod( arguments.methodId ) ) {
+            return isSenderReady( arguments.methodId );
         }
         return variables.cipher.isReady();
     }
@@ -111,47 +120,85 @@ component singleton accessors="true" {
     /**
      * beginEnrolment
      *
-     * Starts setting up a method. For "totp" it creates a new secret and returns
-     * `{ methodId, secret, otpAuthUri }`. Show `otpAuthUri` as a QR code and `secret` as text
-     * for people who cannot scan, then ask for a code and call confirmEnrolment().
+     * Starts setting up a method. Nothing changes at login until confirmEnrolment()
+     * succeeds. Calling this again replaces the unfinished attempt.
      *
-     * Nothing changes at login until confirmEnrolment() succeeds. Calling this again
-     * replaces the unfinished attempt with a new secret.
+     * For "totp" it creates a new secret and returns `{ methodId, secret, otpAuthUri }`. Show
+     * `otpAuthUri` as a QR code and `secret` as text for people who cannot scan, then ask for
+     * a code and call confirmEnrolment().
+     *
+     * For "sms" and "email" pass `destination`, the phone number or email address. A code is
+     * sent there and `{ methodId, destination, sent }` is returned, with `destination`
+     * masked. `sent` is false when the code could not be sent, for example because the user
+     * reached the send limit. Calling this again sends a new code, to the same or a new
+     * destination. Call it with named arguments:
+     *
+     *     beginEnrolment( user = user, methodId = "sms", destination = rc.phone )
      *
      * Throws:
      *  - `loginTwoFactor.UnknownMethod`        the method id is not one this module offers
      *  - `loginTwoFactor.MethodDisabled`       the method is switched off in settings
      *  - `loginTwoFactor.AlreadyEnrolled`      the method is already confirmed; call disableMethod() first
-     *  - `loginTwoFactor.EncryptionKeyProblem` the encryptionKey setting is missing or wrong
+     *  - `loginTwoFactor.EncryptionKeyProblem` "totp" only: the encryptionKey setting is missing or wrong
+     *  - `loginTwoFactor.SenderNotReady`       "sms" or "email": the sender is missing or not configured
+     *  - `loginTwoFactor.InvalidDestination`   "sms" or "email": the number or address is not usable
      *  - `loginTwoFactor.InvalidUser`          the user has no usable id
      *
      * @user        The host's user object.
-     * @methodId    The method to set up. Only "totp" today.
-     * @accountName What the authenticator app shows for the account. Empty uses `user.getUsername()`.
+     * @methodId    The method to set up: "totp", "sms" or "email".
+     * @accountName "totp" only: what the authenticator app shows for the account. Empty uses `user.getUsername()`.
+     * @destination "sms" or "email" only: the phone number (international form, "+14155550123") or email address.
      */
-    struct function beginEnrolment( required any user, required string methodId, string accountName = "" ) {
+    struct function beginEnrolment(
+        required any user,
+        required string methodId,
+        string accountName = "",
+        string destination = ""
+    ) {
         requireRealMethod( arguments.methodId );
 
-        if ( !variables.settings.methods.keyExists( arguments.methodId ) || !variables.settings.methods[ arguments.methodId ] ) {
+        if ( !isSwitchedOn( arguments.methodId ) ) {
             throw( type = "loginTwoFactor.MethodDisabled", message = "The [#arguments.methodId#] method is switched off in the loginTwoFactor settings." );
         }
 
         var userId = requireId( arguments.user );
+        var isSent = isSentMethod( arguments.methodId );
 
-        if ( !variables.cipher.isReady() ) {
+        if ( isSent && !isSenderReady( arguments.methodId ) ) {
+            variables.log.error( "loginTwoFactor: nobody can set up the [#arguments.methodId#] method because its sender (the senders.#arguments.methodId# setting) is missing or not configured." );
+            throw( type = "loginTwoFactor.SenderNotReady", message = "Two-factor set-up is unavailable: codes cannot be sent by #arguments.methodId# right now." );
+        }
+
+        if ( !isSent && !variables.cipher.isReady() ) {
             variables.log.error( "loginTwoFactor: nobody can set up an authenticator app because the encryptionKey setting is missing or invalid. Create a key with generateSecretKey( ""AES"", 256 )." );
             throw( type = "loginTwoFactor.EncryptionKeyProblem", message = "Two-factor set-up is unavailable: the encryption key is missing or invalid." );
         }
 
-        var record = getStorageInstance().getUser( userId );
+        // Checked before anything is stored or sent.
+        var normalised = isSent
+            ? variables.sentCodes.normaliseDestination( arguments.methodId, arguments.destination, variables.settings.smsCountryCodes )
+            : "";
+
+        var storage = getStorageInstance();
+        var record  = storage.getUser( userId );
         if ( !record.isEmpty() && record.methods.keyExists( arguments.methodId ) && record.methods[ arguments.methodId ].confirmedAt > 0 ) {
             throw( type = "loginTwoFactor.AlreadyEnrolled", message = "The [#arguments.methodId#] method is already set up for this user. Disable it before setting it up again." );
+        }
+
+        if ( isSent ) {
+            // Saving the pending method also cancels a code sent for an earlier attempt.
+            storage.savePendingMethod( userId, arguments.methodId, "", "", getEpochSeconds(), normalised );
+            return {
+                "methodId"    : arguments.methodId,
+                "destination" : variables.sentCodes.mask( arguments.methodId, normalised ),
+                "sent"        : issueCode( arguments.user, userId, arguments.methodId, normalised )
+            };
         }
 
         var secret    = variables.totp.generateSecret();
         var encrypted = variables.cipher.encrypt( secret );
 
-        getStorageInstance().savePendingMethod( userId, arguments.methodId, encrypted.secret, encrypted.keyLabel, getEpochSeconds() );
+        storage.savePendingMethod( userId, arguments.methodId, encrypted.secret, encrypted.keyLabel, getEpochSeconds() );
 
         return {
             "methodId"   : arguments.methodId,
@@ -167,13 +214,17 @@ component singleton accessors="true" {
     /**
      * confirmEnrolment
      *
-     * Finishes setting up a method once the user has typed a correct code from their app.
-     * Returns `{ confirmed, recoveryCodes }`.
+     * Finishes setting up a method once the user has typed a correct code: from their app
+     * for "totp", or the code sent by beginEnrolment() for "sms" and "email". Returns
+     * `{ confirmed, recoveryCodes }`.
      *
      * `confirmed` is false when the code is wrong or there is nothing to confirm; the user
      * can try again. When this is the user's first real method, `recoveryCodes` holds their
      * new recovery codes. SHOW THEM NOW: they are not stored in readable form and cannot be
      * fetched again (only replaced, with regenerateRecoveryCodes()).
+     *
+     * A sent code is checked like a code at login: each try counts toward the lockout, so a
+     * 6-digit code cannot be guessed here without limit.
      *
      * The first time a user becomes enrolled, `onTwoFactorEnrolled` is announced with
      * `{ user, userId, methodId }`. Listen for it to delete the user's remember-me tokens:
@@ -196,18 +247,33 @@ component singleton accessors="true" {
             return result;
         }
 
-        var method = record.methods[ arguments.methodId ];
-        var step   = variables.totp.matchStep( variables.cipher.decrypt( method.secret, method.keyLabel ), cleanCode( arguments.code ), now );
-        if ( step == 0 ) {
-            return result;
-        }
-
         var wasEnrolled = isEnrolled( record );
 
-        // The step is recorded so the code that confirmed set-up cannot also be used to log in.
-        if ( !storage.confirmMethod( userId, arguments.methodId, step, now ) ) {
-            return result;
+        if ( isSentMethod( arguments.methodId ) ) {
+            // Counted before the check, as at login.
+            if ( !registerAttempt( userId, now ) ) {
+                return result;
+            }
+            if ( !storage.consumeCode( userId, arguments.methodId, variables.sentCodes.toHash( arguments.code ), now, false ) ) {
+                return result;
+            }
+            if ( !storage.confirmMethod( userId, arguments.methodId, 0, now ) ) {
+                return result;
+            }
+            storage.clearFailures( userId );
+        } else {
+            var method = record.methods[ arguments.methodId ];
+            var step   = variables.totp.matchStep( variables.cipher.decrypt( method.secret, method.keyLabel ), cleanCode( arguments.code ), now );
+            if ( step == 0 ) {
+                return result;
+            }
+
+            // The step is recorded so the code that confirmed set-up cannot also be used to log in.
+            if ( !storage.confirmMethod( userId, arguments.methodId, step, now ) ) {
+                return result;
+            }
         }
+
         result.confirmed = true;
 
         if ( !wasEnrolled ) {
@@ -233,7 +299,7 @@ component singleton accessors="true" {
      * "recovery" deletes the user's recovery codes and leaves the rest.
      *
      * @user     The host's user object.
-     * @methodId The method to remove: "totp" or "recovery".
+     * @methodId The method to remove: "totp", "sms", "email" or "recovery".
      */
     void function disableMethod( required any user, required string methodId ) {
         var userId  = idOf( arguments.user );
@@ -293,7 +359,8 @@ component singleton accessors="true" {
      *
      * Removes all two-factor data for a user: methods, recovery codes and any lock. For an
      * administrator helping someone who has lost both their phone and their recovery codes.
-     * The user then logs in with a password alone until they enrol again.
+     * The user then logs in with a password alone until they enrol again. The count of codes
+     * sent recently is kept, so the send limit still holds.
      *
      * @user The host's user object.
      */
@@ -305,47 +372,98 @@ component singleton accessors="true" {
     }
 
     /**
-     * getActiveMethodIds
+     * getActiveMethods
      *
-     * Returns the ids of the methods this user can use at login, best first, with
-     * "recovery" always last. An empty array means the user has not enrolled.
+     * Returns the methods this user can use at login, best first, with "recovery" always
+     * last, as an array of `{ id, destination }`. `destination` is the masked address or
+     * number for "sms" and "email", and "" for the others. An empty array means the user has
+     * not enrolled.
      *
      * A method switched off in settings is still returned for a user who confirmed it:
      * the setting stops new set-ups, it never removes someone's second step.
      *
      * @user The host's user object.
      */
-    array function getActiveMethodIds( required any user ) {
+    array function getActiveMethods( required any user ) {
         var userId = idOf( arguments.user );
         if ( !len( userId ) ) {
             return [];
         }
 
-        var record = getStorageInstance().getUser( userId );
-        var ids    = [];
+        var record  = getStorageInstance().getUser( userId );
+        var methods = [];
 
         if ( record.isEmpty() ) {
-            return ids;
+            return methods;
         }
 
         for ( var methodId in variables.REAL_METHODS ) {
             if ( record.methods.keyExists( methodId ) && record.methods[ methodId ].confirmedAt > 0 ) {
-                ids.append( methodId );
+                methods.append( {
+                    "id"          : methodId,
+                    "destination" : variables.sentCodes.mask( methodId, destinationOf( record.methods[ methodId ] ) )
+                } );
             }
         }
 
-        if ( ids.len() && record.recoveryCodesRemaining > 0 ) {
-            ids.append( "recovery" );
+        if ( methods.len() && record.recoveryCodesRemaining > 0 ) {
+            methods.append( { "id" : "recovery", "destination" : "" } );
         }
 
-        return ids;
+        return methods;
+    }
+
+    /**
+     * getActiveMethodIds
+     *
+     * The ids from getActiveMethods(): best first, "recovery" last, empty when the user has
+     * not enrolled.
+     *
+     * @user The host's user object.
+     */
+    array function getActiveMethodIds( required any user ) {
+        return getActiveMethods( arguments.user ).map( function( method ) {
+            return method.id;
+        } );
+    }
+
+    /**
+     * sendCode
+     *
+     * Sends a new code for a confirmed "sms" or "email" method, at login. The new code
+     * replaces any code sent before. Returns true when the code was handed to the sender.
+     *
+     * Returns false, without throwing, when the user has no such confirmed method, is
+     * locked out, has reached the send limit (`sendLimit`), or when the sender is not ready
+     * or fails. Only a storage failure throws.
+     *
+     * @user     The host's user object.
+     * @methodId "sms" or "email".
+     */
+    boolean function sendCode( required any user, required string methodId ) {
+        var userId = idOf( arguments.user );
+        if ( !len( userId ) || !isSentMethod( arguments.methodId ) ) {
+            return false;
+        }
+
+        var record = getStorageInstance().getUser( userId );
+        if (
+            record.isEmpty() ||
+            !record.methods.keyExists( arguments.methodId ) ||
+            record.methods[ arguments.methodId ].confirmedAt == 0 ||
+            record.lockedUntil > getEpochSeconds()
+        ) {
+            return false;
+        }
+
+        return issueCode( arguments.user, userId, arguments.methodId, destinationOf( record.methods[ arguments.methodId ] ) );
     }
 
     /**
      * verifyCode
      *
      * Checks a code at login. Returns true only when the code is right for this user and
-     * method, has not been used before, and the user is not locked out.
+     * method, has not been used before, has not expired, and the user is not locked out.
      *
      * Every call for an enrolled user counts as an attempt BEFORE the code is checked, so a
      * burst of guesses sent at the same moment cannot get past the lockout. A correct code
@@ -357,7 +475,7 @@ component singleton accessors="true" {
      * login. Nothing is counted against the user in that case.
      *
      * @user     The host's user object.
-     * @methodId The method the code is for: "totp" or "recovery".
+     * @methodId The method the code is for: "totp", "sms", "email" or "recovery".
      * @code     The submitted code.
      */
     boolean function verifyCode( required any user, required string methodId, required string code ) {
@@ -373,9 +491,9 @@ component singleton accessors="true" {
             return false;
         }
 
-        var now      = getEpochSeconds();
-        var isTotp   = arguments.methodId == "totp" && record.methods.keyExists( "totp" ) && record.methods.totp.confirmedAt > 0;
-        var secret   = "";
+        var now    = getEpochSeconds();
+        var isTotp = arguments.methodId == "totp" && record.methods.keyExists( "totp" ) && record.methods.totp.confirmedAt > 0;
+        var secret = "";
 
         // Decrypt before counting the attempt. A missing key is our fault, not a wrong
         // guess, so it must throw without moving the user toward a lockout.
@@ -383,7 +501,7 @@ component singleton accessors="true" {
             secret = variables.cipher.decrypt( record.methods.totp.secret, record.methods.totp.keyLabel );
         }
 
-        if ( !storage.registerAttempt( userId, variables.settings.lockout.maxFailures, now, now + ( variables.settings.lockout.minutes * 60 ) ) ) {
+        if ( !registerAttempt( userId, now ) ) {
             return false;
         }
 
@@ -393,6 +511,9 @@ component singleton accessors="true" {
             var step = variables.totp.matchStep( secret, cleanCode( arguments.code ), now );
             // advanceStep() fails when this step was already used: the code works once.
             accepted = step > 0 && storage.advanceStep( userId, "totp", step );
+        } else if ( isSentMethod( arguments.methodId ) ) {
+            // consumeCode() checks the method is confirmed, the code unexpired, and clears it.
+            accepted = storage.consumeCode( userId, arguments.methodId, variables.sentCodes.toHash( arguments.code ), now, true );
         } else if ( arguments.methodId == "recovery" ) {
             accepted = storage.consumeRecoveryCode( userId, variables.recoveryCodes.toHash( arguments.code ), now );
         }
@@ -558,6 +679,140 @@ component singleton accessors="true" {
     }
 
     /**
+     * isSwitchedOn
+     *
+     * True when the `methods` setting allows new set-ups of this method.
+     *
+     * @methodId The method id.
+     */
+    private boolean function isSwitchedOn( required string methodId ) {
+        return variables.settings.methods.keyExists( arguments.methodId ) && variables.settings.methods[ arguments.methodId ];
+    }
+
+    /**
+     * isSentMethod
+     *
+     * True for the methods whose codes the module sends: "sms" and "email".
+     *
+     * @methodId The method id.
+     */
+    private boolean function isSentMethod( required string methodId ) {
+        return variables.SENT_METHODS.findNoCase( arguments.methodId ) > 0;
+    }
+
+    /**
+     * isSenderReady
+     *
+     * True when the sender named for this method in the `senders` setting can be found and,
+     * when it has an isReady() method, says it is ready. Never throws.
+     *
+     * @methodId "sms" or "email".
+     */
+    private boolean function isSenderReady( required string methodId ) {
+        try {
+            var sender = getSender( arguments.methodId );
+            return structKeyExists( sender, "isReady" ) ? sender.isReady() : true;
+        } catch ( any e ) {
+            variables.log.error( "loginTwoFactor: the sender for [#arguments.methodId#] could not be loaded: #e.message#" );
+            return false;
+        }
+    }
+
+    /**
+     * getSender
+     *
+     * Returns the sender named for a method in the `senders` setting.
+     *
+     * @methodId "sms" or "email".
+     */
+    private any function getSender( required string methodId ) {
+        return variables.wirebox.getInstance( variables.settings.senders[ arguments.methodId ] );
+    }
+
+    /**
+     * issueCode
+     *
+     * Creates, stores and sends a new code for a sent method, pending or confirmed. The order
+     * matters:
+     *
+     *  1. A sender that is not ready refuses at once, without using up the send limit.
+     *  2. The send is counted BEFORE anything is sent, so parallel requests cannot pass the limit.
+     *  3. The code is stored BEFORE it is sent, so a quick user can never type a code the
+     *     module does not know yet.
+     *
+     * Returns false when any step refuses or the sender fails. A failed send still counts.
+     *
+     * @user        The host's user object.
+     * @userId      The user's storage id.
+     * @methodId    "sms" or "email".
+     * @destination The address or number, unmasked.
+     */
+    private boolean function issueCode(
+        required any user,
+        required string userId,
+        required string methodId,
+        required string destination
+    ) {
+        if ( !len( arguments.destination ) || !isSenderReady( arguments.methodId ) ) {
+            return false;
+        }
+
+        var storage = getStorageInstance();
+        var now     = getEpochSeconds();
+        var limit   = variables.settings.sendLimit;
+
+        if ( !storage.registerSend( arguments.userId, limit.maxSends, now, now - ( limit.perMinutes * 60 ) ) ) {
+            return false;
+        }
+
+        var code = variables.sentCodes.generate();
+        storage.saveCode( arguments.userId, arguments.methodId, variables.sentCodes.toHash( code ), now + ( variables.settings.codeMinutes * 60 ) );
+
+        var sent = false;
+        try {
+            var answer = getSender( arguments.methodId ).send( arguments.user, arguments.methodId, arguments.destination, code );
+            sent = !isNull( answer ) && isBoolean( answer ) && answer;
+        } catch ( any e ) {
+            variables.log.error( "loginTwoFactor: the [#arguments.methodId#] sender failed for user [#arguments.userId#]: #e.type# #e.message#" );
+        }
+
+        if ( !sent ) {
+            variables.log.error( "loginTwoFactor: a [#arguments.methodId#] code for user [#arguments.userId#] to #variables.sentCodes.mask( arguments.methodId, arguments.destination )# was not sent." );
+        }
+
+        return sent;
+    }
+
+    /**
+     * registerAttempt
+     *
+     * Counts one attempt at a code toward the lockout. Returns false when the user is locked.
+     *
+     * @userId The user's storage id.
+     * @now    The current time.
+     */
+    private boolean function registerAttempt( required string userId, required numeric now ) {
+        return getStorageInstance().registerAttempt(
+            arguments.userId,
+            variables.settings.lockout.maxFailures,
+            arguments.now,
+            arguments.now + ( variables.settings.lockout.minutes * 60 )
+        );
+    }
+
+    /**
+     * destinationOf
+     *
+     * The stored destination of a method, or "". A storage written for 0.x has no
+     * `destination`, and must still serve authenticator apps.
+     *
+     * @method One method from storage.getUser().
+     */
+    private string function destinationOf( required struct method ) {
+        return arguments.method.keyExists( "destination" ) && !isNull( arguments.method.destination ) ? arguments.method.destination : "";
+    }
+
+    /**
      * requireRealMethod
      *
      * Throws `loginTwoFactor.UnknownMethod` unless the id is a method that can be set up.
@@ -593,7 +848,7 @@ component singleton accessors="true" {
      * @code The code as typed.
      */
     private string function cleanCode( required string code ) {
-        return reReplace( arguments.code, "[\s-]", "", "all" );
+        return variables.sentCodes.normaliseCode( arguments.code );
     }
 
     /**

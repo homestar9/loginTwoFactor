@@ -31,10 +31,23 @@ component singleton {
                 }
             }
 
+            // Copies without the sent code: the interface never hands it out.
+            var methods = {};
+            for ( var methodId in record.methods ) {
+                var method          = record.methods[ methodId ];
+                methods[ methodId ] = {
+                    "secret"      : method.secret,
+                    "keyLabel"    : method.keyLabel,
+                    "lastStep"    : method.lastStep,
+                    "confirmedAt" : method.confirmedAt,
+                    "destination" : method.destination
+                };
+            }
+
             return {
                 "failedCount"            : record.failedCount,
                 "lockedUntil"            : record.lockedUntil,
-                "methods"                : duplicate( record.methods ),
+                "methods"                : methods,
                 "recoveryCodesRemaining" : remaining
             };
         }
@@ -43,22 +56,31 @@ component singleton {
     /**
      * savePendingMethod
      *
-     * @userId   The user's id.
-     * @methodId The method.
-     * @secret   The encrypted secret.
-     * @keyLabel Which encryption key encrypted it.
-     * @now      The current time.
+     * @userId      The user's id.
+     * @methodId    The method.
+     * @secret      The encrypted secret, or "".
+     * @keyLabel    Which encryption key encrypted it, or "".
+     * @now         The current time.
+     * @destination The address or number codes are sent to, or "".
      */
     void function savePendingMethod(
         required string userId,
         required string methodId,
         required string secret,
         required string keyLabel,
-        required numeric now
+        required numeric now,
+        string destination = ""
     ) {
         lock name="loginTwoFactor-memory-storage" type="exclusive" timeout="10" {
             if ( !variables.users.keyExists( arguments.userId ) ) {
-                variables.users[ arguments.userId ] = { "failedCount" : 0, "lockedUntil" : 0, "methods" : {}, "recoveryCodes" : {} };
+                variables.users[ arguments.userId ] = {
+                    "failedCount"     : 0,
+                    "lockedUntil"     : 0,
+                    "sendCount"       : 0,
+                    "sendWindowStart" : 0,
+                    "methods"         : {},
+                    "recoveryCodes"   : {}
+                };
             }
 
             var methods = variables.users[ arguments.userId ].methods;
@@ -66,11 +88,15 @@ component singleton {
                 return;
             }
 
+            // A brand new struct, so a code sent for an earlier attempt is gone.
             methods[ arguments.methodId ] = {
-                "secret"      : arguments.secret,
-                "keyLabel"    : arguments.keyLabel,
-                "lastStep"    : 0,
-                "confirmedAt" : 0
+                "secret"        : arguments.secret,
+                "keyLabel"      : arguments.keyLabel,
+                "lastStep"      : 0,
+                "confirmedAt"   : 0,
+                "destination"   : arguments.destination,
+                "codeHash"      : "",
+                "codeExpiresAt" : 0
             };
         }
     }
@@ -221,7 +247,100 @@ component singleton {
      */
     void function deleteUser( required string userId ) {
         lock name="loginTwoFactor-memory-storage" type="exclusive" timeout="10" {
-            variables.users.delete( arguments.userId );
+            if ( !variables.users.keyExists( arguments.userId ) ) {
+                return;
+            }
+            // The send count stays, so turning a method off and on cannot reset the send limit.
+            var record           = variables.users[ arguments.userId ];
+            record.methods       = {};
+            record.recoveryCodes = {};
+            record.failedCount   = 0;
+            record.lockedUntil   = 0;
+        }
+    }
+
+    /**
+     * saveCode
+     *
+     * @userId    The user's id.
+     * @methodId  The method.
+     * @codeHash  The hash of the code.
+     * @expiresAt When the code stops working.
+     */
+    void function saveCode( required string userId, required string methodId, required string codeHash, required numeric expiresAt ) {
+        lock name="loginTwoFactor-memory-storage" type="exclusive" timeout="10" {
+            var method = findMethod( arguments.userId, arguments.methodId );
+            if ( method.isEmpty() ) {
+                return;
+            }
+            method.codeHash      = arguments.codeHash;
+            method.codeExpiresAt = arguments.expiresAt;
+        }
+    }
+
+    /**
+     * consumeCode
+     *
+     * @userId    The user's id.
+     * @methodId  The method.
+     * @codeHash  The hash of the submitted code.
+     * @now       The current time.
+     * @confirmed Whether the method must be confirmed (true) or pending (false).
+     */
+    boolean function consumeCode(
+        required string userId,
+        required string methodId,
+        required string codeHash,
+        required numeric now,
+        required boolean confirmed
+    ) {
+        lock name="loginTwoFactor-memory-storage" type="exclusive" timeout="10" {
+            var method = findMethod( arguments.userId, arguments.methodId );
+            if (
+                method.isEmpty() ||
+                ( method.confirmedAt > 0 ? 1 : 0 ) != ( arguments.confirmed ? 1 : 0 ) ||
+                !len( method.codeHash ) ||
+                compare( method.codeHash, arguments.codeHash ) != 0 ||
+                method.codeExpiresAt <= arguments.now
+            ) {
+                return false;
+            }
+            method.codeHash      = "";
+            method.codeExpiresAt = 0;
+            return true;
+        }
+    }
+
+    /**
+     * registerSend
+     *
+     * @userId       The user's id.
+     * @maxSends     The most sends in one window.
+     * @now          The current time.
+     * @windowCutoff A window that started at or before this time is over.
+     */
+    boolean function registerSend(
+        required string userId,
+        required numeric maxSends,
+        required numeric now,
+        required numeric windowCutoff
+    ) {
+        lock name="loginTwoFactor-memory-storage" type="exclusive" timeout="10" {
+            if ( !variables.users.keyExists( arguments.userId ) ) {
+                return false;
+            }
+
+            var record = variables.users[ arguments.userId ];
+            if ( record.sendWindowStart <= arguments.windowCutoff ) {
+                record.sendWindowStart = arguments.now;
+                record.sendCount       = 1;
+                return true;
+            }
+            if ( record.sendCount < arguments.maxSends ) {
+                record.sendCount++;
+                return true;
+            }
+            return false;
         }
     }
 
@@ -234,6 +353,10 @@ component singleton {
             for ( var userId in variables.users ) {
                 var methods = variables.users[ userId ].methods;
                 for ( var methodId in methods ) {
+                    // A method without a secret (email, SMS) is not counted.
+                    if ( !len( methods[ methodId ].secret ) ) {
+                        continue;
+                    }
                     var label = methods[ methodId ].keyLabel;
                     counts[ label ] = ( counts.keyExists( label ) ? counts[ label ] : 0 ) + 1;
                 }
@@ -254,7 +377,7 @@ component singleton {
             for ( var userId in variables.users ) {
                 var methods = variables.users[ userId ].methods;
                 for ( var methodId in methods ) {
-                    if ( methods[ methodId ].keyLabel == arguments.keyLabel && rows.len() < arguments.max ) {
+                    if ( len( methods[ methodId ].secret ) && methods[ methodId ].keyLabel == arguments.keyLabel && rows.len() < arguments.max ) {
                         rows.append( {
                             "userId"   : userId,
                             "methodId" : methodId,

@@ -1,16 +1,19 @@
 # loginTwoFactor
 
 loginTwoFactor adds two-factor authentication (2FA) to a ColdBox application that uses the
-`login` module. After a correct password, a user who has turned 2FA on must also enter a
+`cblogin` module. After a correct password, a user who has turned 2FA on must also enter a
 code before they are logged in.
 
-This version supports:
+It supports:
 
 - **Authenticator app codes.** The 6-digit codes from apps such as Google Authenticator,
   Microsoft Authenticator, 1Password or Authy.
+- **Codes sent by text message**, through Twilio or an SMS company of your choice.
+- **Codes sent by email**, through cbmailservices.
 - **Recovery codes.** Ten one-time codes for a user who has lost their phone.
 
-Codes sent by email or text message are planned for a later version.
+Email and text messages are off until you switch them on. See
+[Codes sent by email and text message](docs/sent-codes.md).
 
 The module has no dependencies. It does not draw QR codes and it ships no screens: your
 application shows the set-up screen in its own style, and the module does the rest.
@@ -18,6 +21,9 @@ application shows the set-up screen in its own style, and the module does the re
 ## What the module does for you
 
 - Creates and checks authenticator codes. Each code works once.
+- Creates, sends and checks emailed and texted codes. Each works once, for 10 minutes, and
+  a new code cancels the old one.
+- Sends at most 5 codes an hour to one user, so a stolen password cannot run up your SMS bill.
 - Creates recovery codes and stores only their hashes.
 - Locks a user for 15 minutes after 5 wrong codes, across all of their methods.
 - Encrypts each authenticator secret before it is stored.
@@ -25,7 +31,7 @@ application shows the set-up screen in its own style, and the module does the re
 
 ## What your application provides
 
-- The `login` module, version 3.3.0 or later, already working.
+- The `cblogin` module, version 4.0.0 or later, already working.
 - A screen where a logged-in user turns 2FA on. See
   [Building the set-up screen](docs/enrolment-screens.md).
 - Three database tables (Microsoft SQL Server script included), or your own storage.
@@ -47,6 +53,9 @@ box install loginTwoFactor
 
 Run [`install/schema/sqlserver.sql`](install/schema/sqlserver.sql) against your
 application's database. It creates three tables and is safe to run more than once.
+
+**Upgrading from 0.x:** run the script again **before** you deploy 1.0. It adds the new
+columns. See [Storage](docs/storage.md#upgrading-from-0x).
 
 The shipped SQL storage is tested on Microsoft SQL Server only. For another database, see
 [Storage](docs/storage.md).
@@ -79,14 +88,14 @@ moduleSettings = {
         encryptionKey : getSystemSetting( "TWO_FACTOR_KEY", "" ),
         issuer        : "My Site" // the name users see in their authenticator app
     },
-    login : {
+    cblogin : {
         // ...your existing login settings...
         twoFactor : { provider : "TwoFactorProvider@loginTwoFactor" }
     }
 };
 ```
 
-That is all `login` needs. Users who have not turned 2FA on log in exactly as before.
+That is all `cblogin` needs. Users who have not turned 2FA on log in exactly as before.
 
 ### 4. Build the set-up screen
 
@@ -97,7 +106,7 @@ copy.
 
 ### 5. Delete remember-me cookies when a user turns 2FA on
 
-If you use `login`'s remember-me feature, a cookie saved before a user turned 2FA on would
+If you use `cblogin`'s remember-me feature, a cookie saved before a user turned 2FA on would
 still log them in without a code. The module announces `onTwoFactorEnrolled` when a user
 turns 2FA on. Listen for it and delete that user's remember-me tokens. With the
 `rememberMe` module that is:
@@ -131,11 +140,12 @@ their 2FA data so they can log in with their password and set it up again.
 
 ## If login stops working for everyone with 2FA
 
-`login` refuses a login when the provider fails, because skipping a broken provider would
-silently turn 2FA off. The usual causes are a missing table or a missing encryption key.
+`cblogin` refuses a login when the provider fails, because skipping a broken provider would
+silently turn 2FA off. The usual causes are a missing table or column (run the install
+script) or a missing encryption key.
 Check the application log: the module logs a clear error in both cases.
 
-To let people in during an emergency, set `login.twoFactor.provider` to `""` and
+To let people in during an emergency, set `twoFactor.provider` in `moduleSettings.cblogin` to `""` and
 reinitialise the application. This turns the second step off for everyone, so treat it as
 a last resort.
 
@@ -143,6 +153,7 @@ a last resort.
 
 - [Configuration](docs/configuration.md): every setting.
 - [Building the set-up screen](docs/enrolment-screens.md): the service your screens call.
+- [Codes sent by email and text message](docs/sent-codes.md): Twilio, email, writing your own sender.
 - [Storage](docs/storage.md): the tables, and how to write your own storage.
 - [Changing the encryption key](docs/key-rotation.md).
 - [Contributing](docs/contributing.md): running the tests.

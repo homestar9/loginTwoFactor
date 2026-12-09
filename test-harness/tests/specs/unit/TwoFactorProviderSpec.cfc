@@ -61,11 +61,45 @@ component extends="tests.resources.BaseSpec" {
                 expect( text ).notToInclude( "domain.com" );
             } );
 
-            it( "never sends a code", function() {
+            it( "never sends a code for a method that is not delivered", function() {
                 enrol( service, user, clock );
 
                 expect( provider.sendCode( user, "totp" ) ).toBeFalse();
                 expect( provider.sendCode( user, "recovery" ) ).toBeFalse();
+            } );
+
+            it( "offers a text message and an email as delivered methods, with the destination masked", function() {
+                var sender = enableSentMethods( service );
+                enrolSent( service, user, clock, "sms", "+14155550142" );
+                service.beginEnrolment( user = user, methodId = "email", destination = "twofactor@domain.com" );
+                service.confirmEnrolment( user, "email", sender.lastCode() );
+
+                var methods = provider.getMethods( user, context );
+                var bullet  = chr( 8226 );
+
+                expect( methods.len() ).toBe( 3 );
+                expect( methods[ 1 ].id ).toBe( "sms" );
+                expect( methods[ 1 ].label ).toBe( "Text message to #repeatString( bullet, 4 )# 42" );
+                expect( methods[ 1 ].prompt ).toInclude( "#repeatString( bullet, 4 )# 42" );
+                expect( methods[ 1 ].delivered ).toBeTrue();
+                expect( methods[ 1 ].numeric ).toBeTrue();
+                expect( methods[ 2 ].id ).toBe( "email" );
+                expect( methods[ 2 ].label ).toBe( "Email to t#repeatString( bullet, 3 )#@domain.com" );
+                expect( methods[ 2 ].delivered ).toBeTrue();
+                expect( methods[ 3 ].id ).toBe( "recovery" );
+
+                var text = serializeJSON( methods );
+                expect( text ).notToInclude( "4155550142" );
+                expect( text ).notToInclude( "twofactor@" );
+            } );
+
+            it( "sends a code for a delivered method, and the code logs in", function() {
+                var sender = enableSentMethods( service );
+                enrolSent( service, user, clock );
+                sender.reset();
+
+                expect( provider.sendCode( user, "sms" ) ).toBeTrue();
+                expect( provider.verifyCode( user, "sms", sender.lastCode() ) ).toBeTrue();
             } );
 
             it( "accepts a correct code and refuses a wrong one", function() {

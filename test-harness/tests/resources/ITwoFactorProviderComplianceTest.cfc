@@ -1,12 +1,12 @@
 /**
  * ITwoFactorProvider compliance
  *
- * COPIED from the `login` module, version 3.3.0:
+ * COPIED from the `cblogin` module, version 4.0.0:
  * test-harness/tests/specs/unit/interfaces/ITwoFactorProviderComplianceTest.cfc
  *
- * `login` does not ship its test harness, and its own instructions are to copy this file
+ * `cblogin` leaves its test harness out of its package, and says to copy this file
  * and override the helper methods. Everything from `function run()` down is the original,
- * unchanged. Only the base class and the helpers above it are ours. When `login` changes
+ * unchanged. Only the base class and the helpers above it are ours. When `cblogin` changes
  * its copy, replace the part from `function run()` down.
  *
  * This file is not collected by the runner (it is not under specs/). The bundles in
@@ -90,7 +90,8 @@ component extends="tests.resources.BaseSpec" {
     /**
      * getSendCap
      * Returns how many codes may be sent to one user before `sendCode()`
-     * starts returning false. Not reached: no method in this version is delivered.
+     * starts returning false. Reached only by the bundles whose user has a delivered method
+     * (ProviderComplianceSent*Spec), which use the default `sendLimit.maxSends`.
      */
     private numeric function getSendCap() {
         return 5;
@@ -100,9 +101,9 @@ component extends="tests.resources.BaseSpec" {
 
         describe( "ITwoFactorProvider compliance", function() {
 
-            it( "implements login.interfaces.ITwoFactorProvider", function() {
-                expect( isInstanceOf( getSubject(), "login.interfaces.ITwoFactorProvider" ) )
-                    .toBeTrue( "Subject must implement login.interfaces.ITwoFactorProvider" );
+            it( "implements cblogin.interfaces.ITwoFactorProvider", function() {
+                expect( isInstanceOf( getSubject(), "cblogin.interfaces.ITwoFactorProvider" ) )
+                    .toBeTrue( "Subject must implement cblogin.interfaces.ITwoFactorProvider" );
             } );
 
             it( "getMethods() returns an empty array for a user without 2FA", function() {

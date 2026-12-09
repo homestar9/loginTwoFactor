@@ -22,6 +22,13 @@ component extends="tests.resources.BaseSpec" {
         for ( var id in ids ) {
             storage.deleteUser( id );
         }
+        // deleteUser() keeps the user row and its send count. Specs start without it.
+        if ( usesDatabase() ) {
+            queryExecute(
+                "DELETE FROM twoFactorUser WHERE userId IN ( :ids )",
+                { ids : { value : ids.toList(), cfsqltype : "varchar", list : true } }
+            );
+        }
     }
 
     function run() {
@@ -455,8 +462,10 @@ component extends="tests.resources.BaseSpec" {
                     service.resetUser( user );
 
                     expect( service.getStatus( user ).enabled ).toBeFalse();
+                    expect( service.getStatus( user ).locked ).toBeFalse();
                     expect( service.getActiveMethodIds( user ) ).toBeEmpty();
-                    expect( storage.getUser( "3" ) ).toBeEmpty();
+                    expect( storage.getUser( "3" ).methods ).toBeEmpty();
+                    expect( storage.getUser( "3" ).failedCount ).toBe( 0 );
                 } );
 
             } );
@@ -535,7 +544,320 @@ component extends="tests.resources.BaseSpec" {
                     expect( service.getStatus( user ).enabled ).toBeFalse();
                     expect( service.getActiveMethodIds( user ) ).toBeEmpty();
                     expect( service.verifyCode( user, "recovery", enrolled.recoveryCodes[ 1 ] ) ).toBeFalse();
+                    expect( storage.getUser( "3" ).methods ).toBeEmpty();
+                    expect( storage.getUser( "3" ).recoveryCodesRemaining ).toBe( 0 );
+                } );
+
+            } );
+
+            describe( "setting up a text message or email method", function() {
+
+                beforeEach( function() {
+                    sender = enableSentMethods( service );
+                } );
+
+                it( "is possible only when the method is on and its sender is ready", function() {
+                    expect( service.canEnrol( "sms" ) ).toBeTrue();
+                    expect( service.canEnrol( "email" ) ).toBeTrue();
+
+                    sender.ready = false;
+                    expect( service.canEnrol( "sms" ) ).toBeFalse( "sender not ready" );
+                    expect( function() {
+                        service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+                    } ).toThrow( "loginTwoFactor.SenderNotReady" );
+
+                    sender.ready = true;
+                    service.getSettings().senders.sms = "NoSuchSender";
+                    expect( service.canEnrol( "sms" ) ).toBeFalse( "sender missing" );
+
+                    service.getSettings().methods.email = false;
+                    expect( service.canEnrol( "email" ) ).toBeFalse( "switched off" );
+                    expect( function() {
+                        service.beginEnrolment( user = user, methodId = "email", destination = "someone@example.com" );
+                    } ).toThrow( "loginTwoFactor.MethodDisabled" );
+                } );
+
+                it( "sends a code to the number, and changes nothing at login yet", function() {
+                    var started = service.beginEnrolment( user = user, methodId = "sms", destination = "+1 415 555 0142" );
+
+                    expect( started.sent ).toBeTrue();
+                    expect( started.destination ).toBe( "#repeatString( chr( 8226 ), 4 )# 42" );
+                    expect( sender.sends.len() ).toBe( 1 );
+                    expect( sender.sends[ 1 ].destination ).toBe( "+14155550142" );
+                    expect( service.getStatus( user ).methods.sms.pending ).toBeTrue();
+                    expect( service.getStatus( user ).enabled ).toBeFalse();
+                    expect( service.getActiveMethodIds( user ) ).toBeEmpty();
+                } );
+
+                it( "refuses a number or address it cannot use, and stores nothing", function() {
+                    expect( function() {
+                        service.beginEnrolment( user = user, methodId = "sms", destination = "555-0142" );
+                    } ).toThrow( "loginTwoFactor.InvalidDestination" );
+                    expect( function() {
+                        service.beginEnrolment( user = user, methodId = "email", destination = "not an address" );
+                    } ).toThrow( "loginTwoFactor.InvalidDestination" );
+
+                    service.getSettings().smsCountryCodes = [ "44" ];
+                    expect( function() {
+                        service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+                    } ).toThrow( "loginTwoFactor.InvalidDestination" );
+
                     expect( storage.getUser( "3" ) ).toBeEmpty();
+                    expect( sender.sends ).toBeEmpty();
+                } );
+
+                it( "turns the method on with the code that was sent, and hands over recovery codes", function() {
+                    service.beginEnrolment( user = user, methodId = "email", destination = "Someone@Example.com" );
+
+                    var result = service.confirmEnrolment( user, "email", sender.lastCode() );
+                    var status = service.getStatus( user );
+
+                    expect( result.confirmed ).toBeTrue();
+                    expect( result.recoveryCodes.len() ).toBe( 10 );
+                    expect( status.enabled ).toBeTrue();
+                    expect( status.methods.email.confirmed ).toBeTrue();
+                    expect( status.methods.email.destination ).toBe( "s#repeatString( chr( 8226 ), 3 )#@example.com" );
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "email", "recovery" ] );
+                    expect( spy.calls.len() ).toBe( 1 );
+                    expect( spy.calls[ 1 ].methodId ).toBe( "email" );
+                } );
+
+                it( "does not turn the method on for a wrong code", function() {
+                    service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+                    var wrong = sender.lastCode() == "000000" ? "111111" : "000000";
+
+                    expect( service.confirmEnrolment( user, "sms", wrong ).confirmed ).toBeFalse();
+                    expect( service.getStatus( user ).enabled ).toBeFalse();
+                    expect( service.confirmEnrolment( user, "sms", sender.lastCode() ).confirmed ).toBeTrue();
+                } );
+
+                it( "counts wrong codes at set-up toward the lockout", function() {
+                    service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+                    var right = sender.lastCode();
+                    var wrong = right == "000000" ? "111111" : "000000";
+
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.confirmEnrolment( user, "sms", wrong );
+                    }
+
+                    expect( service.confirmEnrolment( user, "sms", right ).confirmed ).toBeFalse( "Without this, a 6-digit code could be guessed for as long as it lives." );
+
+                    clock.now += 900;
+                    service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+                    expect( service.confirmEnrolment( user, "sms", sender.lastCode() ).confirmed ).toBeTrue();
+                    expect( storage.getUser( "3" ).failedCount ).toBe( 0 );
+                } );
+
+                it( "refuses a code once it has expired", function() {
+                    service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+
+                    clock.now += 600;
+
+                    expect( service.confirmEnrolment( user, "sms", sender.lastCode() ).confirmed ).toBeFalse();
+                } );
+
+                it( "sends a new code when started again, and the old code stops working", function() {
+                    service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+                    var first = sender.lastCode();
+                    service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+                    var second = sender.lastCode();
+
+                    if ( first != second ) {
+                        expect( service.confirmEnrolment( user, "sms", first ).confirmed ).toBeFalse();
+                    }
+                    expect( service.confirmEnrolment( user, "sms", second ).confirmed ).toBeTrue();
+                } );
+
+                it( "never lets a code sent to an old number confirm a new one", function() {
+                    // One send allowed, so the second set-up stores no new code: only the
+                    // clearing done by starting again can stop the old code.
+                    service.getSettings().sendLimit = { maxSends : 1, perMinutes : 60 };
+
+                    service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+                    var oldCode = sender.lastCode();
+                    var started = service.beginEnrolment( user = user, methodId = "sms", destination = "+447700900123" );
+
+                    expect( started.sent ).toBeFalse();
+                    expect( sender.sends.len() ).toBe( 1 );
+                    expect( service.confirmEnrolment( user, "sms", oldCode ).confirmed ).toBeFalse();
+                    expect( service.getStatus( user ).enabled ).toBeFalse();
+                } );
+
+                it( "refuses to start again while the method is on", function() {
+                    enrolSent( service, user, clock );
+
+                    expect( function() {
+                        service.beginEnrolment( user = user, methodId = "sms", destination = "+447700900123" );
+                    } ).toThrow( "loginTwoFactor.AlreadyEnrolled" );
+                } );
+
+                it( "does not log in with a pending method's code", function() {
+                    var enrolled = enrol( service, user, clock );
+                    service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+
+                    expect( service.verifyCode( user, "sms", sender.lastCode() ) ).toBeFalse();
+                    expect( service.sendCode( user, "sms" ) ).toBeFalse();
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "totp", "recovery" ] );
+                } );
+
+            } );
+
+            describe( "logging in with a sent code", function() {
+
+                beforeEach( function() {
+                    sender   = enableSentMethods( service );
+                    enrolled = enrolSent( service, user, clock );
+                    sender.reset();
+                } );
+
+                it( "sends a code that logs in once", function() {
+                    expect( service.sendCode( user, "sms" ) ).toBeTrue();
+                    var code = sender.lastCode();
+
+                    expect( service.verifyCode( user, "sms", code ) ).toBeTrue();
+                    expect( service.verifyCode( user, "sms", code ) ).toBeFalse();
+                } );
+
+                it( "accepts only the newest code", function() {
+                    service.sendCode( user, "sms" );
+                    var first = sender.lastCode();
+                    service.sendCode( user, "sms" );
+                    var second = sender.lastCode();
+
+                    if ( first != second ) {
+                        expect( service.verifyCode( user, "sms", first ) ).toBeFalse();
+                    }
+                    expect( service.verifyCode( user, "sms", second ) ).toBeTrue();
+                } );
+
+                it( "refuses a code once it has expired", function() {
+                    service.sendCode( user, "sms" );
+
+                    clock.now += 600;
+
+                    expect( service.verifyCode( user, "sms", sender.lastCode() ) ).toBeFalse();
+                } );
+
+                it( "counts wrong codes toward the lockout, and sends nothing while locked", function() {
+                    service.sendCode( user, "sms" );
+                    var right = sender.lastCode();
+                    var wrong = right == "000000" ? "111111" : "000000";
+
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.verifyCode( user, "sms", wrong );
+                    }
+
+                    expect( service.verifyCode( user, "sms", right ) ).toBeFalse();
+                    expect( service.sendCode( user, "sms" ) ).toBeFalse();
+                    expect( sender.sends.len() ).toBe( 1 );
+                } );
+
+                it( "is offered before email and recovery codes, and after an authenticator", function() {
+                    service.beginEnrolment( user = user, methodId = "email", destination = "someone@example.com" );
+                    service.confirmEnrolment( user, "email", sender.lastCode() );
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "sms", "email", "recovery" ] );
+
+                    service.beginEnrolment( user, "totp" );
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "sms", "email", "recovery" ], "a pending authenticator is not offered" );
+                } );
+
+                it( "does not send for a method the user does not have, or one that sends nothing", function() {
+                    expect( service.sendCode( user, "email" ) ).toBeFalse();
+                    expect( service.sendCode( user, "totp" ) ).toBeFalse();
+                    expect( service.sendCode( user, "recovery" ) ).toBeFalse();
+                    expect( service.sendCode( harnessUser( "admin@domain.com" ), "sms" ) ).toBeFalse();
+                    expect( sender.sends ).toBeEmpty();
+                } );
+
+                it( "keeps the method for an enrolled user after it is switched off in settings", function() {
+                    service.getSettings().methods.sms = false;
+
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "sms", "recovery" ] );
+                    expect( service.sendCode( user, "sms" ) ).toBeTrue();
+                } );
+
+            } );
+
+            describe( "the send limit", function() {
+
+                beforeEach( function() {
+                    sender = enableSentMethods( service );
+                    enrolSent( service, user, clock );
+                    sender.reset();
+                } );
+
+                it( "refuses a sixth code within the hour, and sends again after it", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        expect( service.sendCode( user, "sms" ) ).toBeTrue( "send #i#" );
+                    }
+
+                    expect( service.sendCode( user, "sms" ) ).toBeFalse( "Without a send cap, anyone with the password can send unlimited texts." );
+                    expect( sender.sends.len() ).toBe( 5 );
+
+                    clock.now += 3600;
+                    expect( service.sendCode( user, "sms" ) ).toBeTrue();
+                } );
+
+                it( "counts set-up sends and login sends together, across methods", function() {
+                    for ( var i = 1; i <= 3; i++ ) {
+                        service.sendCode( user, "sms" );
+                    }
+                    for ( var i = 1; i <= 2; i++ ) {
+                        expect( service.beginEnrolment( user = user, methodId = "email", destination = "someone@example.com" ).sent ).toBeTrue();
+                    }
+
+                    expect( service.beginEnrolment( user = user, methodId = "email", destination = "someone@example.com" ).sent ).toBeFalse();
+                    expect( service.sendCode( user, "sms" ) ).toBeFalse();
+                } );
+
+                it( "survives turning the method off and on, and an administrator reset", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.sendCode( user, "sms" );
+                    }
+
+                    service.disableMethod( user, "sms" );
+                    expect( service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" ).sent ).toBeFalse( "Without this, a user could text any number without limit." );
+
+                    service.resetUser( user );
+                    expect( service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" ).sent ).toBeFalse();
+                    expect( sender.sends.len() ).toBe( 5 );
+                } );
+
+                it( "counts a failed send, and uses up nothing when the sender is not ready", function() {
+                    sender.failing = true;
+                    for ( var i = 1; i <= 4; i++ ) {
+                        expect( service.sendCode( user, "sms" ) ).toBeFalse();
+                    }
+
+                    sender.failing = false;
+                    sender.ready   = false;
+                    for ( var i = 1; i <= 3; i++ ) {
+                        expect( service.sendCode( user, "sms" ) ).toBeFalse();
+                    }
+
+                    sender.ready = true;
+                    expect( service.sendCode( user, "sms" ) ).toBeTrue( "the fifth counted send" );
+                    expect( service.sendCode( user, "sms" ) ).toBeFalse();
+                } );
+
+                it( "is not reset by a correct code", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.sendCode( user, "sms" );
+                    }
+                    expect( service.verifyCode( user, "sms", sender.lastCode() ) ).toBeTrue();
+
+                    expect( service.sendCode( user, "sms" ) ).toBeFalse();
+                } );
+
+                it( "uses the limits from settings", function() {
+                    service.getSettings().sendLimit = { maxSends : 2, perMinutes : 5 };
+
+                    expect( service.sendCode( user, "sms" ) ).toBeTrue();
+                    expect( service.sendCode( user, "sms" ) ).toBeTrue();
+                    expect( service.sendCode( user, "sms" ) ).toBeFalse();
+
+                    clock.now += 300;
+                    expect( service.sendCode( user, "sms" ) ).toBeTrue();
                 } );
 
             } );

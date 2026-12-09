@@ -25,6 +25,48 @@ Keep this comment above [Unreleased]. Release commands use the notes below
 
 ## [Unreleased]
 
+### Upgrading from 0.x
+
+1. Run `install/schema/sqlserver.sql` again, **then** deploy this version. The script adds
+   five columns. 0.x keeps working on the new tables, but this version fails on the old
+   ones, and `cblogin` then refuses every login by a user with 2FA.
+2. A storage of your own keeps working for authenticator apps and recovery codes. Before
+   switching on email or SMS, add the new storage methods (see `docs/storage.md`).
+
+### Added
+
+- Codes sent by email and by text message (SMS), as the methods `email` and `sms`. Both are
+  off until `methods.email` or `methods.sms` is switched on. A code is 6 random digits, works
+  once, expires after `codeMinutes` (10), and a new code cancels the old one. Wrong codes
+  count toward the same lockout as authenticator codes.
+- A send limit: at most `sendLimit.maxSends` (5) codes per user in `sendLimit.perMinutes`
+  (60), by email and text together. A locked-out user is sent nothing.
+- `MailSender@loginTwoFactor` (cbmailservices) and `TwilioSender@loginTwoFactor` (Twilio's
+  message API, no library). Name another sender in the `senders` setting; the contract is
+  `interfaces/ITwoFactorSender.cfc`.
+- `smsCountryCodes`, to refuse phone numbers from other countries at set-up.
+- `beginEnrolment()` takes a `destination` for `email` and `sms`, and sends a code to it.
+  `TwoFactorService.sendCode()` and `getActiveMethods()`. `getStatus()` reports `sms` and
+  `email`, with the destination masked.
+- `TwoFactorProvider.sendCode()` now sends codes, so `cblogin` can show a Resend button.
+- Storage methods `saveCode()`, `consumeCode()` and `registerSend()`, with specs in the
+  storage compliance test.
+- `docs/sent-codes.md`.
+
+### Changed
+
+- The docs, the test harness and the copied provider compliance test now use `cblogin` 4.0.0,
+  the public package that replaced `login@homestar9`. The provider declares no `implements`,
+  so it still works with `login@homestar9` 3.3.0 or later; that module's settings key is `login`.
+- `deleteUser()` in a storage now keeps the user's send count, so the send limit cannot be
+  reset by turning a method off and on. A reset user may keep an empty row in `twoFactorUser`.
+- `ITwoFactorStorage` gained methods. See "Upgrading from 0.x" above.
+
+### Fixed
+
+- `MemoryTwoFactorStorage` counted methods without a secret in `countSecretsByKey()` and
+  `getSecretsByKey()`. `SqlTwoFactorStorage` stored an empty secret as "" rather than NULL.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

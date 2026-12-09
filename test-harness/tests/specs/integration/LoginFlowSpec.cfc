@@ -1,11 +1,14 @@
 /**
- * The whole second login step, through the `login` module's real handlers: password form,
- * code page, code, logged in. `login` is configured with this module's provider
+ * The whole second login step, through the `cblogin` module's real handlers: password form,
+ * code page, code, logged in. `cblogin` is configured with this module's provider
  * (CompliantProvider in the harness) and the application's own TwoFactorService.
  *
  * The clock is real here. An authenticator code works once, and enrolment uses the code
  * for the current 30-second step, so the specs log in with the code for the NEXT step,
  * which the one-step allowance for clock drift accepts.
+ *
+ * Emailed codes go through the shipped MailSender into cbmailservices' memory mailer, and
+ * are read back with lastEmailedCode().
  */
 component extends="tests.resources.BaseSpec" appMapping="root" {
 
@@ -37,26 +40,27 @@ component extends="tests.resources.BaseSpec" appMapping="root" {
 
     function run() {
 
-        describe( "Logging in through the login module", function() {
+        describe( "Logging in through cblogin", function() {
 
             beforeEach( function() {
                 auth      = getInstance( "authenticationService@cbauth" );
-                login     = getInstance( "LoginService@login" );
+                login     = getInstance( "LoginService@cblogin" );
                 twoFactor = getInstance( "TwoFactorService@loginTwoFactor" );
                 user      = harnessUser();
 
-                // Session state survives between specs, so clear it by hand.
+                // Session state survives between specs, so clear it by hand. Purging, not
+                // resetUser(), so no send count is carried from one spec to the next.
                 auth.logout();
                 login.clearPendingTwoFactor();
-                twoFactor.resetUser( user );
-                twoFactor.resetUser( harnessUser( "admin@domain.com" ) );
+                purgeFromAppStorage( user );
+                purgeFromAppStorage( harnessUser( "admin@domain.com" ) );
                 setup();
             } );
 
             afterEach( function() {
                 getInstance( "authenticationService@cbauth" ).logout();
-                getInstance( "LoginService@login" ).clearPendingTwoFactor();
-                getInstance( "TwoFactorService@loginTwoFactor" ).resetUser( harnessUser() );
+                getInstance( "LoginService@cblogin" ).clearPendingTwoFactor();
+                purgeFromAppStorage( harnessUser() );
             } );
 
             it( "lets a user without two-factor in with a password alone", function() {
@@ -205,6 +209,74 @@ component extends="tests.resources.BaseSpec" appMapping="root" {
                     submitPassword();
                     post( route = "/login/two-factor/", params = { code : nextCode() } );
                     expect( auth.isLoggedIn() ).toBeTrue();
+                } );
+
+            } );
+
+            // Email goes through the shipped MailSender into cbmailservices' memory mailer.
+            describe( "for a user who has set up emailed codes", function() {
+
+                beforeEach( function() {
+                    transit = getInstance( "MailService@cbmailservices" ).getDefaultMailer().transit.reset();
+
+                    var started = twoFactor.beginEnrolment( user = user, methodId = "email", destination = "twofactor@domain.com" );
+                    expect( started.sent ).toBeTrue();
+                    var result = twoFactor.confirmEnrolment( user, "email", lastEmailedCode() );
+                    expect( result.confirmed ).toBeTrue();
+                    transit.reset();
+                } );
+
+                it( "emails a code when the password is right, and the code logs the user in", function() {
+                    submitPassword();
+
+                    expect( auth.isLoggedIn() ).toBeFalse();
+                    var code = lastEmailedCode();
+                    expect( code ).notToBe( "", "the password step should have emailed a code" );
+
+                    var html = get( route = "/login/two-factor/", renderResults = true ).getRenderedContent();
+                    expect( html ).toInclude( "Enter the 6-digit code we emailed to t" );
+                    expect( html ).notToInclude( "twofactor@domain.com" );
+                    setup();
+
+                    post( route = "/login/two-factor/", params = { code : code } );
+
+                    expect( auth.isLoggedIn() ).toBeTrue();
+                    expect( auth.getUserId() ).toBe( 3 );
+                } );
+
+                it( "refuses the emailed code a second time", function() {
+                    submitPassword();
+                    var code = lastEmailedCode();
+                    post( route = "/login/two-factor/", params = { code : code } );
+                    expect( auth.isLoggedIn() ).toBeTrue();
+
+                    auth.logout();
+                    setup();
+                    login.clearPendingTwoFactor();
+                    // A second password submit emails a new code; the old one must not work.
+                    submitPassword();
+                    if ( lastEmailedCode() != code ) {
+                        post( route = "/login/two-factor/", params = { code : code } );
+                        expect( auth.isLoggedIn() ).toBeFalse();
+                    }
+                } );
+
+                it( "stops sending once the send limit is reached, and the code page says so", function() {
+                    // Set-up sent 1 and the password step sends 1, so 3 resends of the 5 are left.
+                    submitPassword();
+                    for ( var i = 1; i <= 3; i++ ) {
+                        post( route = "/login/two-factor/send/", params = { methodId : "email" } );
+                        setup();
+                        expect( login.getPendingTwoFactor().sendFailed ).toBeFalse( "resend #i#" );
+                    }
+
+                    post( route = "/login/two-factor/send/", params = { methodId : "email" } );
+                    setup();
+
+                    expect( login.getPendingTwoFactor().sendFailed ).toBeTrue();
+                    var html = get( route = "/login/two-factor/", renderResults = true ).getRenderedContent();
+                    expect( html ).toInclude( "We could not send a code." );
+                    expect( auth.isLoggedIn() ).toBeFalse();
                 } );
 
             } );

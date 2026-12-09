@@ -298,7 +298,15 @@ component extends="tests.resources.BaseSpec" {
                     storage.deleteUser( userId );
                     storage.deleteUser( userId );
 
-                    expect( storage.getUser( userId ) ).toBeEmpty();
+                    // The record itself may stay (it keeps the send count), but holds nothing else.
+                    var deleted = storage.getUser( userId );
+                    if ( !deleted.isEmpty() ) {
+                        expect( deleted.methods ).toBeEmpty();
+                        expect( deleted.recoveryCodesRemaining ).toBe( 0 );
+                        expect( deleted.failedCount ).toBe( 0 );
+                        expect( deleted.lockedUntil ).toBe( 0 );
+                    }
+                    expect( storage.consumeRecoveryCode( userId, hash( "one", "SHA-256" ), 3000 ) ).toBeFalse();
                     expect( storage.getUser( other ) ).notToBeEmpty();
 
                     // Nothing left over to come back when the user enrols again.
@@ -310,6 +318,179 @@ component extends="tests.resources.BaseSpec" {
                     expect( record.recoveryCodesRemaining ).toBe( 0 );
                     expect( record.methods.totp.confirmedAt ).toBe( 0 );
                     expect( record.methods.totp.lastStep ).toBe( 0 );
+                } );
+
+            } );
+
+            describe( "sent methods (email and SMS)", function() {
+
+                it( "keep their destination, and have no secret", function() {
+                    storage.savePendingMethod( userId, "sms", "", "", 1000, "+14155550142" );
+
+                    var method = storage.getUser( userId ).methods.sms;
+
+                    expect( method.destination ).toBe( "+14155550142" );
+                    expect( method.secret ).toBe( "" );
+                    expect( method.keyLabel ).toBe( "" );
+                    expect( method.confirmedAt ).toBe( 0 );
+                } );
+
+                it( "give an authenticator an empty destination", function() {
+                    storage.savePendingMethod( userId, "totp", "secret", "label001", 1000 );
+
+                    expect( storage.getUser( userId ).methods.totp.destination ).toBe( "" );
+                } );
+
+                it( "never hand out the code or its expiry", function() {
+                    storage.savePendingMethod( userId, "sms", "", "", 1000, "+14155550142" );
+                    storage.saveCode( userId, "sms", hash( "123456", "SHA-256" ), 1600 );
+
+                    var method = storage.getUser( userId ).methods.sms;
+
+                    expect( method ).notToHaveKey( "codeHash" );
+                    expect( method ).notToHaveKey( "codeExpiresAt" );
+                    expect( serializeJSON( storage.getUser( userId ) ) ).notToInclude( hash( "123456", "SHA-256" ) );
+                } );
+
+                it( "are not counted or listed as secrets under any key", function() {
+                    var label = left( lCase( replace( createUUID(), "-", "", "all" ) ), 8 );
+                    storage.savePendingMethod( userId, "totp", "secret", label, 1000 );
+                    storage.savePendingMethod( userId, "sms", "", "", 1000, "+14155550142" );
+                    storage.savePendingMethod( other, "email", "", "", 1000, "someone@example.com" );
+
+                    var counts = storage.countSecretsByKey();
+
+                    expect( counts[ label ] ).toBe( 1 );
+                    expect( counts ).notToHaveKey( "" );
+                    expect( storage.getSecretsByKey( "", 100 ) ).toBeEmpty();
+                    expect( storage.getSecretsByKey( label, 100 ).len() ).toBe( 1 );
+                } );
+
+            } );
+
+            describe( "saveCode() and consumeCode()", function() {
+
+                beforeEach( function() {
+                    codeA = hash( "111111", "SHA-256" );
+                    codeB = hash( "222222", "SHA-256" );
+                    storage.savePendingMethod( userId, "sms", "", "", 1000, "+14155550142" );
+                } );
+
+                it( "use a pending method's code once, at set-up", function() {
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, true ) ).toBeFalse( "a pending method's code must not pass as confirmed" );
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, false ) ).toBeTrue();
+                    expect( storage.consumeCode( userId, "sms", codeA, 1101, false ) ).toBeFalse( "A code accepted twice is not single use." );
+                } );
+
+                it( "use a confirmed method's code once, at login", function() {
+                    storage.confirmMethod( userId, "sms", 0, 1010 );
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, false ) ).toBeFalse( "a confirmed method's code must not pass as pending" );
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, true ) ).toBeTrue();
+                    expect( storage.consumeCode( userId, "sms", codeA, 1101, true ) ).toBeFalse();
+                } );
+
+                it( "refuse a wrong code and keep the right one", function() {
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+
+                    expect( storage.consumeCode( userId, "sms", codeB, 1100, false ) ).toBeFalse();
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, false ) ).toBeTrue();
+                } );
+
+                it( "refuse a code once it has expired", function() {
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+
+                    expect( storage.consumeCode( userId, "sms", codeA, 1600, false ) ).toBeFalse( "at the expiry time" );
+                    expect( storage.consumeCode( userId, "sms", codeA, 1599, false ) ).toBeTrue();
+                } );
+
+                it( "cancel the old code when a new one is saved", function() {
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+                    storage.saveCode( userId, "sms", codeB, 1700 );
+
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, false ) ).toBeFalse();
+                    expect( storage.consumeCode( userId, "sms", codeB, 1100, false ) ).toBeTrue();
+                } );
+
+                it( "refuse a code for another user, another method, or when nothing was sent", function() {
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, false ) ).toBeFalse( "nothing sent" );
+
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+                    storage.savePendingMethod( userId, "email", "", "", 1000, "someone@example.com" );
+
+                    expect( storage.consumeCode( other, "sms", codeA, 1100, false ) ).toBeFalse();
+                    expect( storage.consumeCode( userId, "email", codeA, 1100, false ) ).toBeFalse();
+                    expect( storage.consumeCode( userId, "totp", codeA, 1100, false ) ).toBeFalse();
+                } );
+
+                it( "forget a code when set-up is started again, even for the same destination", function() {
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+                    storage.savePendingMethod( userId, "sms", "", "", 1050, "+447700900123" );
+
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, false ) ).toBeFalse( "A code sent to the old number must not confirm the new one." );
+                    expect( storage.getUser( userId ).methods.sms.destination ).toBe( "+447700900123" );
+                } );
+
+                it( "never change a confirmed method's destination", function() {
+                    storage.confirmMethod( userId, "sms", 0, 1010 );
+                    storage.savePendingMethod( userId, "sms", "", "", 1050, "+447700900123" );
+
+                    expect( storage.getUser( userId ).methods.sms.destination ).toBe( "+14155550142" );
+                } );
+
+            } );
+
+            describe( "registerSend()", function() {
+
+                beforeEach( function() {
+                    storage.savePendingMethod( userId, "sms", "", "", 1000, "+14155550142" );
+                } );
+
+                it( "refuses a user with no record", function() {
+                    expect( storage.registerSend( other, 3, 5000, 1400 ) ).toBeFalse();
+                    expect( storage.getUser( other ) ).toBeEmpty();
+                } );
+
+                it( "allows the maximum in one window, then refuses", function() {
+                    expect( storage.registerSend( userId, 3, 5000, 1400 ) ).toBeTrue( "send 1" );
+                    expect( storage.registerSend( userId, 3, 5010, 1410 ) ).toBeTrue( "send 2" );
+                    expect( storage.registerSend( userId, 3, 5020, 1420 ) ).toBeTrue( "send 3" );
+                    expect( storage.registerSend( userId, 3, 5030, 1430 ) ).toBeFalse( "Without a send cap, anyone with the password can send unlimited messages." );
+                    expect( storage.registerSend( userId, 3, 8599, 4999 ) ).toBeFalse( "still inside the window" );
+                } );
+
+                it( "starts a new window once the old one has passed", function() {
+                    for ( var i = 1; i <= 3; i++ ) {
+                        storage.registerSend( userId, 3, 5000, 1400 );
+                    }
+
+                    // The window began at 5000; a cutoff of 5000 or later means it is over.
+                    expect( storage.registerSend( userId, 3, 8600, 5000 ) ).toBeTrue();
+                    expect( storage.registerSend( userId, 3, 8601, 5001 ) ).toBeTrue();
+                    expect( storage.registerSend( userId, 3, 8602, 5002 ) ).toBeTrue();
+                    expect( storage.registerSend( userId, 3, 8603, 5003 ) ).toBeFalse();
+                } );
+
+                it( "keeps the count when the user's data is deleted", function() {
+                    for ( var i = 1; i <= 3; i++ ) {
+                        storage.registerSend( userId, 3, 5000, 1400 );
+                    }
+
+                    storage.deleteUser( userId );
+                    storage.savePendingMethod( userId, "sms", "", "", 5100, "+14155550142" );
+
+                    expect( storage.registerSend( userId, 3, 5200, 1600 ) ).toBeFalse( "Turning a method off and on must not reset the send limit." );
+                } );
+
+                it( "keeps each user's count apart", function() {
+                    storage.savePendingMethod( other, "sms", "", "", 1000, "+14155550143" );
+                    storage.registerSend( userId, 1, 5000, 1400 );
+
+                    expect( storage.registerSend( userId, 1, 5001, 1401 ) ).toBeFalse();
+                    expect( storage.registerSend( other, 1, 5001, 1401 ) ).toBeTrue();
                 } );
 
             } );

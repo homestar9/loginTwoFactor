@@ -115,6 +115,113 @@ component extends="coldbox.system.testing.BaseTestCase" appMapping="/" {
     }
 
     /**
+     * capturingSender
+     *
+     * The harness sender that records codes instead of sending them, reset to a clean state.
+     */
+    private any function capturingSender() {
+        return getInstance( "CapturingSender" ).reset();
+    }
+
+    /**
+     * enableSentMethods
+     *
+     * Switches on "sms" and "email" in a service's own settings, both delivered by the
+     * capturing sender. Returns the sender, reset.
+     *
+     * @service The service to change.
+     */
+    private any function enableSentMethods( required any service ) {
+        var settings          = arguments.service.getSettings();
+        settings.methods.sms   = true;
+        settings.methods.email = true;
+        settings.senders       = { "sms" : "CapturingSender", "email" : "CapturingSender" };
+        return capturingSender();
+    }
+
+    /**
+     * enrolSent
+     *
+     * Sets up "sms" or "email" for a user with the code the capturing sender received, and
+     * returns `{ recoveryCodes }`. The clock is then moved past the send window, so the send
+     * limit starts fresh and set-up's own send does not count against a spec.
+     *
+     * @service     The service to use, with enableSentMethods() applied.
+     * @user        The user to enrol.
+     * @clock       The spec's clock.
+     * @methodId    "sms" or "email".
+     * @destination The number or address.
+     */
+    private struct function enrolSent(
+        required any service,
+        required any user,
+        required struct clock,
+        string methodId = "sms",
+        string destination = "+14155550142"
+    ) {
+        var started = arguments.service.beginEnrolment( user = arguments.user, methodId = arguments.methodId, destination = arguments.destination );
+        if ( !started.sent ) {
+            fail( "The spec could not send a set-up code." );
+        }
+
+        var confirmed = arguments.service.confirmEnrolment( arguments.user, arguments.methodId, getInstance( "CapturingSender" ).lastCode() );
+        if ( !confirmed.confirmed ) {
+            fail( "The spec could not enrol its user." );
+        }
+
+        arguments.clock.now += arguments.service.getSettings().sendLimit.perMinutes * 60;
+        return { "recoveryCodes" : confirmed.recoveryCodes };
+    }
+
+    /**
+     * plantCode
+     *
+     * Stores a known code for a sent method straight into the storage, as if it had just been
+     * sent, without touching the send count. Returns the code.
+     *
+     * @storage  The storage.
+     * @userId   The user's storage id.
+     * @methodId "sms" or "email".
+     * @clock    The spec's clock. The code expires ten minutes from now.
+     */
+    private string function plantCode( required any storage, required string userId, required string methodId, required struct clock ) {
+        var code = "246810";
+        arguments.storage.saveCode( arguments.userId, arguments.methodId, getInstance( "SentCodes@loginTwoFactor" ).toHash( code ), arguments.clock.now + 600 );
+        return code;
+    }
+
+    /**
+     * purgeFromAppStorage
+     *
+     * Removes a user from the application's shared memory storage completely, send count
+     * included, which deleteUser() keeps on purpose. For specs that run against the
+     * application's own service.
+     *
+     * @user The harness user.
+     */
+    private void function purgeFromAppStorage( required any user ) {
+        var memory = prepareMock( getInstance( "MemoryTwoFactorStorage@loginTwoFactor" ) );
+        memory.$getProperty( "users", "variables" ).delete( toString( arguments.user.getId() ) );
+    }
+
+    /**
+     * lastEmailedCode
+     *
+     * The 6-digit code in the newest email cbmailservices' memory mailer holds, or "".
+     */
+    private string function lastEmailedCode() {
+        var found = { code : "" };
+        getInstance( "MailService@cbmailservices" ).getDefaultMailer().transit.hasMessage( function( mail ) {
+            var match = reMatch( "[0-9]{6}", reReplace( mail.body, "<[^>]*>", " ", "all" ) );
+            if ( match.len() ) {
+                found.code = match[ 1 ];
+            }
+            return false;
+        } );
+        return found.code;
+    }
+
+    /**
      * codeAt
      *
      * The authenticator code for a secret at a given time.

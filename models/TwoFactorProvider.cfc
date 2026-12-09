@@ -1,18 +1,18 @@
 /**
  * TwoFactorProvider
  *
- * The component the `login` module talks to. Set it in the host's login settings:
+ * The component the `cblogin` module talks to. Set it in the host's `cblogin` settings:
  *
- *     login.twoFactor.provider = "TwoFactorProvider@loginTwoFactor"
+ *     moduleSettings.cblogin.twoFactor.provider = "TwoFactorProvider@loginTwoFactor"
  *
- * It has the three methods of `login.interfaces.ITwoFactorProvider`, with the same
- * signatures, but does not declare `implements`: `login` only calls the methods, and
- * leaving the declaration out lets this module load in an application without `login`.
+ * It has the three methods of `cblogin.interfaces.ITwoFactorProvider`, with the same
+ * signatures, but does not declare `implements`: `cblogin` only calls the methods, and
+ * leaving the declaration out lets this module load in an application without `cblogin`.
  *
- * It is deliberately thin. The rules (lockout, single use, key rotation) live in
- * TwoFactorService.
+ * It is deliberately thin. The rules (lockout, single use, send limit, key rotation) live
+ * in TwoFactorService.
  *
- * `login` refuses the login when a provider throws, so nothing here throws for an ordinary
+ * `cblogin` refuses the login when a provider throws, so nothing here throws for an ordinary
  * case such as a user without two-factor. It throws only when a code cannot be checked at
  * all (the storage is down, or a stored secret cannot be decrypted), and refusing the
  * login is then the right outcome.
@@ -27,8 +27,8 @@ component singleton accessors="true" {
      * Returns the methods this user can use right now, best first, recovery codes last.
      * An empty array means the user has not set up two-factor and logs in as before.
      *
-     * The labels contain nothing personal, so there is nothing to mask: a person who only
-     * knows the password learns which kinds of method the user has, and no more.
+     * A person who only knows the password can see these labels, so an email address or
+     * phone number appears only masked ("Text message to **** 42", with bullets).
      *
      * @user    The user who passed the first step (the host's user object).
      * @context How the user got this far, for example `{ via : "password" }`. Not used yet.
@@ -36,13 +36,30 @@ component singleton accessors="true" {
     array function getMethods( required any user, required struct context ) {
         var methods = [];
 
-        for ( var methodId in variables.service.getActiveMethodIds( arguments.user ) ) {
+        for ( var active in variables.service.getActiveMethods( arguments.user ) ) {
+            var methodId = active.id;
             if ( methodId == "totp" ) {
                 methods.append( {
                     "id"        : "totp",
                     "label"     : "Authenticator app",
                     "prompt"    : "Enter the 6-digit code from your authenticator app.",
                     "delivered" : false,
+                    "numeric"   : true
+                } );
+            } else if ( methodId == "sms" ) {
+                methods.append( {
+                    "id"        : "sms",
+                    "label"     : "Text message to #active.destination#",
+                    "prompt"    : "Enter the 6-digit code we texted to #active.destination#.",
+                    "delivered" : true,
+                    "numeric"   : true
+                } );
+            } else if ( methodId == "email" ) {
+                methods.append( {
+                    "id"        : "email",
+                    "label"     : "Email to #active.destination#",
+                    "prompt"    : "Enter the 6-digit code we emailed to #active.destination#.",
+                    "delivered" : true,
                     "numeric"   : true
                 } );
             } else if ( methodId == "recovery" ) {
@@ -62,14 +79,15 @@ component singleton accessors="true" {
     /**
      * sendCode
      *
-     * Always false: no method in this version sends a code. `login` only calls this for a
-     * method marked `delivered`, and none is.
+     * Sends a new code for a delivered method ("sms" or "email"). Returns false when the
+     * user has reached the send limit, is locked out, or the message could not be sent.
+     * See TwoFactorService.sendCode().
      *
      * @user     The user to send the code to.
      * @methodId The method to send with.
      */
     boolean function sendCode( required any user, required string methodId ) {
-        return false;
+        return variables.service.sendCode( arguments.user, arguments.methodId );
     }
 
     /**

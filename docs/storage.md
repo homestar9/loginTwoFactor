@@ -15,9 +15,20 @@ Run [`install/schema/sqlserver.sql`](../install/schema/sqlserver.sql) to create 
 
 | Table | One row per | Holds |
 | --- | --- | --- |
-| `twoFactorUser` | user | The count of wrong codes and the time a lock ends. |
-| `twoFactorMethod` | method a user has | The encrypted secret, the label of the key that encrypted it, the last code step used, and when it was confirmed. |
+| `twoFactorUser` | user | The count of wrong codes, the time a lock ends, and the count of codes sent in the current window. |
+| `twoFactorMethod` | method a user has | For an authenticator: the encrypted secret, the label of the key that encrypted it and the last code step used. For email or SMS: the address or number, and the hash and expiry of the last code sent. For both: when it was confirmed. |
 | `twoFactorRecoveryCode` | recovery code | The SHA-256 hash of the code and when it was used. |
+
+## Upgrading from 0.x
+
+Version 1.0.0 added five columns for codes sent by email and text message. **Run
+`install/schema/sqlserver.sql` again, then deploy the new version.** The script adds only
+what is missing. Version 0.x keeps working on the upgraded tables, but 1.0.0 fails on the
+old ones, and `cblogin` then refuses every login by a user with 2FA.
+
+A user whose data is removed (`resetUser()`, or turning off their last method) now keeps
+their row in `twoFactorUser`, so the send limit cannot be reset by turning a method off and
+on.
 
 Things to know:
 
@@ -26,13 +37,13 @@ Things to know:
 - **To use other table names**, set `tablePrefix` and change the three names in the script.
 - **To use another datasource**, set `datasource`.
 - **Tested on Microsoft SQL Server only.** Other databases are untested. MySQL and
-  MariaDB will not work correctly as shipped: the lockout statement relies on standard SQL
-  behaviour that they do not follow. For another database, write your own storage and
+  MariaDB will not work correctly as shipped: the lockout and send-limit statements rely on
+  standard SQL behaviour that they do not follow. For another database, write your own storage and
   run the compliance test against it.
 
 ## Writing your own storage
 
-Write a component with the thirteen methods in `ITwoFactorStorage.cfc`, map it in WireBox,
+Write a component with the sixteen methods in `ITwoFactorStorage.cfc`, map it in WireBox,
 and name it in the `storage` setting. The interface file documents each method.
 `MemoryTwoFactorStorage.cfc` is the shortest complete example and
 `SqlTwoFactorStorage.cfc` is the one to copy for a database.
@@ -41,9 +52,9 @@ You do not need `implements`. The module only calls the methods.
 
 ### The one rule that matters
 
-Five methods answer the question "did I make this change?" and return a boolean:
-`confirmMethod`, `registerAttempt`, `advanceStep`, `consumeRecoveryCode` and
-`updateSecret`.
+Seven methods answer the question "did I make this change?" and return a boolean:
+`confirmMethod`, `registerAttempt`, `advanceStep`, `consumeRecoveryCode`, `updateSecret`,
+`consumeCode` and `registerSend`.
 
 Each must check its condition and make its change **in one step**. In SQL that is a single
 `UPDATE ... WHERE <condition>`, and the number of rows it changed is the answer.
@@ -54,7 +65,7 @@ of guesses get past the lockout.
 
 With an ORM or query builder, use its "update where" call (in qb,
 `.where( ... ).update( ... )`) and read the number of rows it changed from what it
-returns. Do not use the entity's load, change and save cycle for these five methods.
+returns. Do not use the entity's load, change and save cycle for these seven methods.
 
 ### Prove it with the compliance test
 
@@ -64,7 +75,15 @@ from the module's GitHub repository into your own test suite (the installed pack
 the test harness out). Change `extends` to your base spec and override `getStorage()` to
 return your storage. It checks every promise the module relies on.
 
-### This contract will grow
+### Upgrading a storage written for 0.x
 
-Version 1.0 will add codes sent by email and text message, and the storage contract will
-gain methods for them. A storage written for 0.x will need those methods added.
+It keeps working for authenticator apps and recovery codes. Before you switch on
+`methods.email` or `methods.sms`, add:
+
+- `saveCode()`, `consumeCode()` and `registerSend()`;
+- the `destination` argument of `savePendingMethod()`, which also clears any code sent for
+  an earlier attempt;
+- `destination` in what `getUser()` returns for each method;
+- the new `deleteUser()` rule: keep the send count.
+
+Then run the compliance test again.

@@ -1,8 +1,8 @@
 /**
- * An in-memory audit service for the harness, so `login` needs no tables here.
+ * An in-memory audit service for the harness, so `cblogin` needs no tables here.
  * It records attempts and never blocks anyone.
  */
-component implements="login.interfaces.ILoginAuditService" singleton {
+component implements="cblogin.interfaces.ILoginAuditService" singleton {
 
     variables.attempts = [];
 

@@ -3,8 +3,7 @@
 ## What you need
 
 - [CommandBox](https://commandbox.ortusbooks.com/) 6 or later.
-- A ForgeBox account that can install the private `login` package (`box forgebox login`).
-  The test harness installs `login` so the tests can run the real login flow.
+- The test harness installs `cblogin` from ForgeBox so the tests can run the real login flow.
 - A Microsoft SQL Server database for the SQL storage tests.
 
 ## Set up
@@ -40,6 +39,15 @@ A change is not finished until that passes on all three.
 Start a server and open `http://localhost:55731/enrol`. The page sets up the harness user
 `twofactor@domain.com` (password `twoFactorPassword`) and shows a QR code to scan. Then log
 in at `/login/`.
+
+The same page sets up email and text message codes. The harness sends nothing: emails stay
+in cbmailservices' memory mailer and texts in `CapturingSender`. Every code "sent" appears
+in the **Harness outbox** at the bottom of `/enrol`, which is where to read one while
+logging in. A server restart clears it.
+
+To try a real text message, point the harness at Twilio for a moment: in
+`test-harness/config/Coldbox.cfc`, remove `senders` and add your `twilio` settings. Do not
+commit them.
 
 The QR code is drawn by `test-harness/includes/js/qrcode.js`, a copy of
 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4 (MIT). It is
