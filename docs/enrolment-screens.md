@@ -89,6 +89,57 @@ function confirm( event, rc, prc ) {
 The recovery codes cannot be fetched again. Only their hashes are stored. Tell the user to
 save them somewhere safe, and offer a way to print or copy them.
 
+## Turning on email or text message codes
+
+The same two steps, with a code the module sends instead of one from an app. Switch the
+method on first; see [Codes sent by email and text message](sent-codes.md).
+
+### Step 1: ask for the address or number, and send a code
+
+```cfc
+function begin( event, rc, prc ) {
+    try {
+        var started = twoFactor.beginEnrolment(
+            user        = auth.getUser(),
+            methodId    = "sms",          // or "email"
+            destination = rc.phone        // "+1 415 555 0142"; spaces and brackets are fine
+        );
+    } catch ( any e ) {
+        if ( e.type != "loginTwoFactor.InvalidDestination" ) {
+            rethrow;
+        }
+        // not a usable number: show the form again with e.message
+        return;
+    }
+    // started.destination  the number, masked: "•••• 42"
+    // started.sent         false when the code could not be sent (for example the send limit)
+    session.securitySetup = started;
+    relocate( "security.confirm" );
+}
+```
+
+Use named arguments: the third positional argument is the authenticator's account name.
+
+A phone number must include its country code (`+1...`, `+44...`). Ask for it in that form,
+or add the country code from a country picker before calling `beginEnrolment()`.
+
+Calling `beginEnrolment()` again sends a new code and cancels the old one. Use it for a
+"Send again" button and for "Use a different number". The send limit applies here as at
+login.
+
+### Step 2: confirm with the code
+
+```cfc
+var result = twoFactor.confirmEnrolment( auth.getUser(), "sms", rc.code );
+```
+
+`result` is the same as for an authenticator. Each wrong code counts toward the lockout,
+so five wrong codes lock the user for 15 minutes. That also locks their login, if they
+already have 2FA.
+
+Recovery codes are handed over when the user's first method is confirmed, whichever method
+that is.
+
 ## Showing the current state
 
 ```cfc
@@ -100,6 +151,8 @@ var status = twoFactor.getStatus( auth.getUser() );
 | `enabled` | True when the user must enter a code at login. |
 | `methods.totp.confirmed` | True when an authenticator app is set up. |
 | `methods.totp.pending` | True when set-up was started but not finished. |
+| `methods.sms`, `methods.email` | The same two keys, for text messages and email. |
+| `methods.sms.destination` | The number codes go to, masked ("•••• 42"). "" when there is none. The same for `email`. |
 | `recoveryCodesRemaining` | Unused recovery codes. Suggest new ones when this is low. |
 | `locked` | True while the user is locked out after wrong codes. |
 | `lockedUntil` | When the lock ends, in seconds since 1970. 0 when not locked. |
@@ -109,15 +162,15 @@ var status = twoFactor.getStatus( auth.getUser() );
 | Call | What it does |
 | --- | --- |
 | `regenerateRecoveryCodes( user )` | Returns ten new recovery codes. The old ones stop working. |
-| `disableMethod( user, "totp" )` | Turns the authenticator app off. As the only real method, this removes all of the user's 2FA data, recovery codes included. |
+| `disableMethod( user, "totp" )` | Turns the authenticator app off. When it is the user's only method, this removes all of the user's 2FA data, recovery codes included. The same for `"sms"` and `"email"`. |
 | `disableMethod( user, "recovery" )` | Deletes the user's recovery codes and leaves the authenticator on. |
 | `resetUser( user )` | Removes all 2FA data and any lock. For an administrator helping a locked-out user. |
 
 Ask for the user's password again before turning 2FA off or issuing new recovery codes.
 Someone who finds an unlocked computer should not be able to remove the second step.
 
-To move to a new phone, a user turns the authenticator off and sets it up again.
-`beginEnrolment()` refuses while the method is on.
+To move to a new phone, or to change the number or address codes are sent to, a user turns
+the method off and sets it up again. `beginEnrolment()` refuses while the method is on.
 
 Do not offer `disableMethod()` as a "cancel set-up" button. It also deletes a method that is
 already confirmed, so it would turn 2FA off without the password check above. There is
@@ -138,6 +191,8 @@ the ones that can happen in normal use and show a friendly message.
 | `loginTwoFactor.AlreadyEnrolled` | `beginEnrolment` | The method is already on. |
 | `loginTwoFactor.MethodDisabled` | `beginEnrolment`, `regenerateRecoveryCodes` | The method (or recovery codes) is switched off in settings. |
 | `loginTwoFactor.EncryptionKeyProblem` | `beginEnrolment`, `confirmEnrolment`, `reencryptAll` | The encryption key is missing or invalid. Also logged. |
+| `loginTwoFactor.SenderNotReady` | `beginEnrolment` | `"sms"` or `"email"`: the sender is missing or not configured (for example no Twilio credentials). Also logged. |
+| `loginTwoFactor.InvalidDestination` | `beginEnrolment` | `"sms"` or `"email"`: the number or address cannot be used. `message` says why and can be shown to the user. |
 | `loginTwoFactor.NotEnrolled` | `regenerateRecoveryCodes` | The user has not turned 2FA on. |
 | `loginTwoFactor.UnknownMethod` | several | The method id is not one the module offers. |
 | `loginTwoFactor.InvalidUser` | several | The user has no id, or one longer than 100 characters. |
@@ -146,7 +201,8 @@ the ones that can happen in normal use and show a friendly message.
 
 The module never forces anyone to turn 2FA on. If some of your users must use it (for
 example administrators), check `getStatus( user ).enabled` after login and send those who
-have not enrolled to your Security screen. Only do this while `canEnrol( "totp" )` is true.
+have not enrolled to your Security screen. Only do this while `canEnrol()` is true for at
+least one method you offer.
 Otherwise a missing key leaves them on a screen they cannot finish. We advise against forcing it on ordinary
 members.
 

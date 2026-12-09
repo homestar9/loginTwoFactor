@@ -1,16 +1,16 @@
 /**
  * loginTwoFactor
  *
- * Supplies two-factor methods (authenticator app codes and recovery codes) for the `login`
- * module. The module has no dependencies. `login` finds the provider by its WireBox name and
- * calls three methods on it, so `login` is not a declared dependency either.
+ * Supplies two-factor methods (authenticator app codes, codes sent by email or text message,
+ * and recovery codes) for the `cblogin` module. The module has no dependencies. `cblogin` finds the provider by its WireBox name and
+ * calls three methods on it, so `cblogin` is not a declared dependency either.
  */
 component {
 
     this.title          = "loginTwoFactor";
     this.author         = "Angry Sam Productions";
     this.webURL         = "https://github.com/homestar9/loginTwoFactor";
-    this.description    = "Two-factor authentication (2FA) methods for the login module";
+    this.description    = "Two-factor authentication (2FA) methods for cblogin";
     this.modelNamespace = "loginTwoFactor";
     // The mapping lets a host (and this module's test harness) extend or reference
     // loginTwoFactor.models.* by path.
@@ -39,6 +39,9 @@ component {
 
         binder.map( "Totp@loginTwoFactor" ).to( "#moduleMapping#.models.Totp" ).asSingleton();
         binder.map( "RecoveryCodes@loginTwoFactor" ).to( "#moduleMapping#.models.RecoveryCodes" ).asSingleton();
+        binder.map( "SentCodes@loginTwoFactor" ).to( "#moduleMapping#.models.SentCodes" ).asSingleton();
+        binder.map( "MailSender@loginTwoFactor" ).to( "#moduleMapping#.models.senders.MailSender" ).asSingleton();
+        binder.map( "TwilioSender@loginTwoFactor" ).to( "#moduleMapping#.models.senders.TwilioSender" ).asSingleton();
         binder.map( "SecretCipher@loginTwoFactor" ).to( "#moduleMapping#.models.SecretCipher" ).asSingleton();
         binder.map( "TwoFactorService@loginTwoFactor" ).to( "#moduleMapping#.models.TwoFactorService" ).asSingleton();
         binder.map( "TwoFactorProvider@loginTwoFactor" ).to( "#moduleMapping#.models.TwoFactorProvider" ).asSingleton();
@@ -74,7 +77,21 @@ component {
             "issuer"                 : "",
             // Which methods a user may newly enrol. A method a user already confirmed keeps
             // being asked for at login until it is disabled or the user is reset.
-            "methods"                : { "totp" : true, "recovery" : true },
+            "methods"                : { "totp" : true, "recovery" : true, "email" : false, "sms" : false },
+            // WireBox names of the components that deliver emailed and texted codes.
+            // See interfaces/ITwoFactorSender.cfc to write your own.
+            "senders"                : { "email" : "MailSender@loginTwoFactor", "sms" : "TwilioSender@loginTwoFactor" },
+            // The "from" address of emailed codes. Empty uses cbmailservices' default sender.
+            "email"                  : { "from" : "" },
+            // Twilio account for texted codes. Keep the token in the environment, not in code.
+            // `from` is a phone number ("+14155550123") or a Messaging Service id ("MG...").
+            "twilio"                 : { "accountSid" : "", "authToken" : "", "from" : "" },
+            // Country calling codes a phone number may have, e.g. [ "1", "44" ]. Empty allows all.
+            "smsCountryCodes"        : [],
+            // How long an emailed or texted code works.
+            "codeMinutes"            : 10,
+            // Most codes sent to one user (email and SMS together) per window of minutes.
+            "sendLimit"              : { "maxSends" : 5, "perMinutes" : 60 },
             // Wrong codes allowed before a user is locked, and how long the lock lasts.
             "lockout"                : { "maxFailures" : 5, "minutes" : 15 },
             // Table name prefix for SqlTwoFactorStorage: <prefix>User, <prefix>Method, <prefix>RecoveryCode.

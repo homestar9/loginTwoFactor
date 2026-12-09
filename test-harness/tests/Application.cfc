@@ -23,7 +23,7 @@ component {
     moduleRootPath = reReplaceNoCase( rootPath, "#request.MODULE_PATH#(\\|/)test-harness(\\|/)", "" );
     this.mappings[ "/moduleroot" ]            = moduleRootPath;
     this.mappings[ "/#request.MODULE_NAME#" ] = moduleRootPath & "#request.MODULE_PATH#";
-    this.mappings[ "/login" ]                 = rootPath & "modules/login";
+    this.mappings[ "/cblogin" ]               = rootPath & "modules/cblogin";
 
     function onRequestStart( required targetPage ) {
         setting requestTimeout="9999";

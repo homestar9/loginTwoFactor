@@ -5,10 +5,14 @@
  * This is the default storage. It follows interfaces/ITwoFactorStorage.cfc.
  *
  * Create the tables with install/schema/sqlserver.sql. The statements here are tested on
- * Microsoft SQL Server. They use standard SQL, but one of them (registerAttempt) relies on
- * every value in an UPDATE's SET list being read BEFORE the row changes, which is the SQL
- * standard and what SQL Server does. MySQL and MariaDB do not: on those, write your own
- * storage.
+ * Microsoft SQL Server. They use standard SQL, but two of them (registerAttempt and
+ * registerSend) rely on every value in an UPDATE's SET list being read BEFORE the row
+ * changes, which is the SQL standard and what SQL Server does. MySQL and MariaDB do not: on
+ * those, write your own storage.
+ *
+ * Each named parameter appears once in its statement. Where a value is needed twice it is
+ * bound twice under two names (`userId` and `sameUserId`), because engines differ on
+ * repeated names.
  *
  * Settings used: `tablePrefix` (default "twoFactor") and `datasource` (empty = the
  * application's default datasource).
@@ -38,7 +42,7 @@ component singleton {
         }
 
         var methodRows = queryExecute(
-            "SELECT methodId, secret, keyLabel, lastStep, confirmedAt FROM #tableName( "Method" )# WHERE userId = :userId",
+            "SELECT methodId, secret, keyLabel, lastStep, confirmedAt, destination FROM #tableName( "Method" )# WHERE userId = :userId",
             { userId : stringParam( arguments.userId ) },
             options( { returntype : "array" } )
         );
@@ -48,7 +52,8 @@ component singleton {
                 "secret"      : isNull( row.secret ) ? "" : row.secret,
                 "keyLabel"    : isNull( row.keyLabel ) ? "" : row.keyLabel,
                 "lastStep"    : row.lastStep,
-                "confirmedAt" : row.confirmedAt
+                "confirmedAt" : row.confirmedAt,
+                "destination" : isNull( row.destination ) ? "" : row.destination
             };
         }
 
@@ -69,18 +74,20 @@ component singleton {
     /**
      * savePendingMethod
      *
-     * @userId   The user's id.
-     * @methodId The method.
-     * @secret   The encrypted secret.
-     * @keyLabel Which encryption key encrypted it.
-     * @now      The current time.
+     * @userId      The user's id.
+     * @methodId    The method.
+     * @secret      The encrypted secret, or "" (stored as NULL).
+     * @keyLabel    Which encryption key encrypted it, or "" (stored as NULL).
+     * @now         The current time.
+     * @destination The address or number codes are sent to, or "" (stored as NULL).
      */
     void function savePendingMethod(
         required string userId,
         required string methodId,
         required string secret,
         required string keyLabel,
-        required numeric now
+        required numeric now,
+        string destination = ""
     ) {
         // Create the user's row when it is missing.
         queryExecute(
@@ -91,17 +98,20 @@ component singleton {
             options()
         );
 
-        // Replace an unfinished attempt. `confirmedAt = 0` keeps a confirmed method safe.
+        // Replace an unfinished attempt, and forget any code sent for it. `confirmedAt = 0`
+        // keeps a confirmed method safe.
         var replaced = change(
             "UPDATE #tableName( "Method" )#
-             SET secret = :secret, keyLabel = :keyLabel, lastStep = 0, createdAt = :now
+             SET secret = :secret, keyLabel = :keyLabel, destination = :destination, lastStep = 0, createdAt = :now,
+                 codeHash = NULL, codeExpiresAt = 0
              WHERE userId = :userId AND methodId = :methodId AND confirmedAt = 0",
             {
-                secret   : stringParam( arguments.secret ),
-                keyLabel : stringParam( arguments.keyLabel ),
-                now      : numberParam( arguments.now ),
-                userId   : stringParam( arguments.userId ),
-                methodId : stringParam( arguments.methodId )
+                secret      : optionalStringParam( arguments.secret ),
+                keyLabel    : optionalStringParam( arguments.keyLabel ),
+                destination : optionalStringParam( arguments.destination ),
+                now         : numberParam( arguments.now ),
+                userId      : stringParam( arguments.userId ),
+                methodId    : stringParam( arguments.methodId )
             }
         );
 
@@ -111,14 +121,15 @@ component singleton {
 
         // Otherwise add it, unless the method exists (which now can only mean "confirmed").
         queryExecute(
-            "INSERT INTO #tableName( "Method" )# ( userId, methodId, secret, keyLabel, lastStep, confirmedAt, createdAt )
-             SELECT :userId, :methodId, :secret, :keyLabel, 0, 0, :now
+            "INSERT INTO #tableName( "Method" )# ( userId, methodId, secret, keyLabel, destination, lastStep, confirmedAt, createdAt, codeExpiresAt )
+             SELECT :userId, :methodId, :secret, :keyLabel, :destination, 0, 0, :now, 0
              WHERE NOT EXISTS ( SELECT 1 FROM #tableName( "Method" )# WHERE userId = :sameUserId AND methodId = :sameMethodId )",
             {
                 userId       : stringParam( arguments.userId ),
                 methodId     : stringParam( arguments.methodId ),
-                secret       : stringParam( arguments.secret ),
-                keyLabel     : stringParam( arguments.keyLabel ),
+                secret       : optionalStringParam( arguments.secret ),
+                keyLabel     : optionalStringParam( arguments.keyLabel ),
+                destination  : optionalStringParam( arguments.destination ),
                 now          : numberParam( arguments.now ),
                 sameUserId   : stringParam( arguments.userId ),
                 sameMethodId : stringParam( arguments.methodId )
@@ -281,7 +292,7 @@ component singleton {
     void function deleteUser( required string userId ) {
         // Methods first: once they are gone the user is no longer asked for a code, so a
         // failure part-way never leaves a half-working second step behind.
-        var tables = [ "Method", "RecoveryCode", "User" ];
+        var tables = [ "Method", "RecoveryCode" ];
         for ( var name in tables ) {
             queryExecute(
                 "DELETE FROM #tableName( name )# WHERE userId = :userId",
@@ -289,6 +300,95 @@ component singleton {
                 options()
             );
         }
+
+        // The user row stays with its send count, so turning a method off and on cannot
+        // reset the send limit.
+        clearFailures( arguments.userId );
+    }
+
+    /**
+     * saveCode
+     *
+     * @userId    The user's id.
+     * @methodId  The method.
+     * @codeHash  The hash of the code.
+     * @expiresAt When the code stops working.
+     */
+    void function saveCode( required string userId, required string methodId, required string codeHash, required numeric expiresAt ) {
+        queryExecute(
+            "UPDATE #tableName( "Method" )# SET codeHash = :codeHash, codeExpiresAt = :expiresAt WHERE userId = :userId AND methodId = :methodId",
+            {
+                codeHash  : stringParam( arguments.codeHash ),
+                expiresAt : numberParam( arguments.expiresAt ),
+                userId    : stringParam( arguments.userId ),
+                methodId  : stringParam( arguments.methodId )
+            },
+            options()
+        );
+    }
+
+    /**
+     * consumeCode
+     *
+     * @userId    The user's id.
+     * @methodId  The method.
+     * @codeHash  The hash of the submitted code.
+     * @now       The current time.
+     * @confirmed Whether the method must be confirmed (true) or pending (false).
+     */
+    boolean function consumeCode(
+        required string userId,
+        required string methodId,
+        required string codeHash,
+        required numeric now,
+        required boolean confirmed
+    ) {
+        // The confirmation condition is fixed text, never a value from outside.
+        var state = arguments.confirmed ? "confirmedAt > 0" : "confirmedAt = 0";
+        return change(
+            "UPDATE #tableName( "Method" )#
+             SET codeHash = NULL, codeExpiresAt = 0
+             WHERE userId = :userId AND methodId = :methodId AND #state#
+               AND codeHash = :codeHash AND codeExpiresAt > :now",
+            {
+                userId   : stringParam( arguments.userId ),
+                methodId : stringParam( arguments.methodId ),
+                codeHash : stringParam( arguments.codeHash ),
+                now      : numberParam( arguments.now )
+            }
+        ) == 1;
+    }
+
+    /**
+     * registerSend
+     *
+     * @userId       The user's id.
+     * @maxSends     The most sends in one window.
+     * @now          The current time.
+     * @windowCutoff A window that started at or before this time is over.
+     */
+    boolean function registerSend(
+        required string userId,
+        required numeric maxSends,
+        required numeric now,
+        required numeric windowCutoff
+    ) {
+        // Every sendCount and sendWindowStart on the right reads the value from BEFORE this
+        // statement. The cutoff is bound three times because each name is used once.
+        return change(
+            "UPDATE #tableName( "User" )#
+             SET sendCount       = CASE WHEN sendWindowStart <= :cutoff THEN 1 ELSE sendCount + 1 END,
+                 sendWindowStart = CASE WHEN sendWindowStart <= :cutoff2 THEN :now ELSE sendWindowStart END
+             WHERE userId = :userId AND ( sendWindowStart <= :cutoff3 OR sendCount < :maxSends )",
+            {
+                cutoff   : numberParam( arguments.windowCutoff ),
+                cutoff2  : numberParam( arguments.windowCutoff ),
+                now      : numberParam( arguments.now ),
+                userId   : stringParam( arguments.userId ),
+                cutoff3  : numberParam( arguments.windowCutoff ),
+                maxSends : numberParam( arguments.maxSends )
+            }
+        ) == 1;
     }
 
     /**
@@ -435,6 +535,18 @@ component singleton {
      */
     private struct function stringParam( required string value ) {
         return { "value" : arguments.value, "cfsqltype" : "varchar" };
+    }
+
+    /**
+     * optionalStringParam
+     *
+     * Binds text, or NULL when the text is empty. A method without a secret must store NULL,
+     * or `secret IS NOT NULL` would count it as a secret.
+     *
+     * @value The value to bind.
+     */
+    private struct function optionalStringParam( required string value ) {
+        return { "value" : arguments.value, "cfsqltype" : "varchar", "null" : !len( arguments.value ) };
     }
 
     /**

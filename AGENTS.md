@@ -4,32 +4,31 @@ Guidance for AI agents working in this repository.
 
 ## What this is
 
-`loginTwoFactor` is a ColdBox module that supplies the two-factor methods for the `login`
-module: authenticator app codes (TOTP) and recovery codes. `login` owns the code page and
-the flow; this module owns the codes. The design and the reason for each decision are in
-`plans/preliminary-plan.md`, a local file that is kept out of git. Read it before changing
-behaviour when it is present.
-
-Email and SMS codes are phase 3 (L2FA-3). The settings, the sender interface and the send
-limit for them are deliberately absent.
+`loginTwoFactor` is a ColdBox module that supplies the two-factor methods for the `cblogin`
+module: authenticator app codes (TOTP), codes sent by email and SMS, and recovery codes.
+`cblogin` owns the code page and the flow; this module owns the codes. The design and the
+reason for each decision are in `plans/preliminary-plan.md`, a local file that is kept out
+of git. Read it before changing behaviour when it is present.
 
 ## Map
 
 ```
 models/TwoFactorProvider.cfc   the three methods login calls. Thin.
-models/TwoFactorService.cfc    every rule: enrolment, verification, lockout, key rotation
+models/TwoFactorService.cfc    every rule: enrolment, verification, lockout, send limit, key rotation
 models/Totp.cfc                RFC 6238 maths and Base32. Pure.
 models/RecoveryCodes.cfc       generate, normalise, hash
+models/SentCodes.cfc           sent codes, destinations (normalise, mask). Pure.
 models/SecretCipher.cfc        AES-256-GCM and key labels
+models/senders/                MailSender (cbmailservices), TwilioSender (cfhttp)
 models/storage/                memory and SQL storages
-interfaces/ITwoFactorStorage.cfc   the storage contract (documentation, never `implements`)
-install/schema/sqlserver.sql   table definitions
-test-harness/                  ColdBox 8 app with login installed under modules/
+interfaces/                    storage and sender contracts (documentation, never `implements`)
+install/schema/sqlserver.sql   table definitions, and the guarded ALTERs that upgrade 0.x
+test-harness/                  ColdBox 8 app with cblogin installed under modules/
 ```
 
 ## Rules that keep 2FA from failing open
 
-`login` refuses a login when the provider throws, and logs the user in on the password
+`cblogin` refuses a login when the provider throws, and logs the user in on the password
 alone when `getMethods()` returns `[]`. Every rule below follows from that.
 
 1. **An enrolled user always gets their methods back.** `getActiveMethodIds()` reads only
@@ -42,13 +41,18 @@ alone when `getMethods()` returns `[]`. Every rule below follows from that.
    locked user. Checking the lock first lets a burst of parallel guesses through.
 4. **Decrypt before counting.** A key problem is the host's fault, so it must throw without
    moving the user toward a lockout.
-5. **The five boolean storage methods are atomic**: one conditional `UPDATE` whose
+5. **The boolean storage methods are atomic**: one conditional `UPDATE` whose
    affected-row count is the answer. Keep load-check-save out of them. `change()` in
    `SqlTwoFactorStorage` throws when the driver reports no count; keep that.
+   `consumeCode()` checks `confirmedAt` in its own `WHERE`, so a pending method's code
+   never logs in.
 6. **`idOf()` is the only place a user becomes a storage key.** A second way of writing an
    id makes a lookup miss, which reads as "no 2FA".
-7. **The provider declares no `implements`**, so the module loads without `login`. The
-   harness's `CompliantProvider.cfc` adds it for `login`'s compliance test.
+7. **The provider declares no `implements`**, so the module loads without `cblogin`. The
+   harness's `CompliantProvider.cfc` adds it for `cblogin`'s compliance test.
+8. **Count the send before sending, store the code before sending.** `issueCode()` calls
+   `registerSend()` first. `deleteUser()` keeps the send count, so turning a method off and
+   on, or a reset, never reopens the send limit. A correct code never resets it either.
 
 ## Stored data is frozen from 0.1.0
 
@@ -79,17 +83,30 @@ Supported: Adobe 2023, Lucee 6, BoxLang 1. A change is finished when
   and also reachable as `loginTwoFactor...`; the same file under the other path is not an
   instance.
 - **Query result metadata**: pass `result : "local.name"` and declare `var name = {}` first.
+  The same goes for `cfhttp`. Read its status with `val( statusCode )`: engines return
+  `201` or `"201 Created"`.
+- **Bind each named query parameter once.** Where a value is needed twice, bind it under a
+  second name (`sameUserId`, `cutoff2`).
+- **Give a local a name no argument has.** Adobe refuses `var destination` in a function
+  with a `destination` argument; Lucee and BoxLang let it through.
+- **Write the bullet as `chr( 8226 )`**, and keep source files ASCII.
 - **Type anything holding a Java object as `any`.** BoxLang enforces declared types.
 - **All engines share port 55731.** `test:engines` starts and stops each in turn. Leave
   spec files alone while it runs: it collects whatever is on disk mid-run.
 
 ## Tests
 
-- `tests/resources/ITwoFactorProviderComplianceTest.cfc` is a copy of `login`'s test. From
-  `function run()` down it must stay identical to `login`'s file; only the helpers above
+- `tests/resources/ITwoFactorProviderComplianceTest.cfc` is a copy of `cblogin`'s test. From
+  `function run()` down it must stay identical to `cblogin`'s file; only the helpers above
   are ours. `getSubject()` re-enrols and then moves the clock one step, so the "valid"
   code the lockout spec expects to be refused has not been used. Without that the spec
-  passes because of single use, not the lockout.
+  passes because of single use, not the lockout. `ProviderComplianceSent*Spec` runs it
+  with an SMS-only user; its `getValidCode()` plants a code with `storage.saveCode()`, so
+  the send count stays untouched and only the lock can refuse the code.
+- Sent codes in specs go to the harness's `CapturingSender` (`enableSentMethods()`,
+  `enrolSent()` in `BaseSpec`); emails go to cbmailservices' InMemory mailer
+  (`lastEmailedCode()`). `deleteUser()` keeps a row, so specs on the application's storage
+  clean up with `purgeFromAppStorage()`.
 - `ITwoFactorStorageComplianceTest.cfc` is the contract hosts copy. A new storage rule
   goes there, and both shipped storages must pass it.
 - `TwoFactorServiceSpec` runs twice: on memory, and through `SqlTwoFactorServiceSpec` on
@@ -97,8 +114,8 @@ Supported: Adobe 2023, Lucee 6, BoxLang 1. A change is finished when
 - Specs fix time with `buildService( storage, clock )` and `clock.now`. `LoginFlowSpec`
   uses the real clock and logs in with the code for the NEXT step, because the current
   step was used to enrol.
-- After changing the lockout or single-use logic, break it on purpose and confirm a spec
-  goes red.
+- After changing the lockout, single-use or send-limit logic, break it on purpose and
+  confirm a spec goes red.
 
 ## Conventions
 

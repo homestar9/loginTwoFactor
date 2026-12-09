@@ -1,6 +1,6 @@
 {
     "name":"loginTwoFactor",
-    "version":"0.2.0",
+    "version":"0.3.0",
     "author":"Angry Sam Productions, Inc.",
     "location":"forgeboxStorage",
     "homepage":"https://github.com/homestar9/loginTwoFactor",
@@ -12,8 +12,8 @@
     "bugs":"https://github.com/homestar9/loginTwoFactor/issues",
     "changelog":"https://github.com/homestar9/loginTwoFactor/blob/master/CHANGELOG.md",
     "slug":"loginTwoFactor",
-    "shortDescription":"Two-factor authentication (2FA) for the login module: authenticator app codes and recovery codes",
-    "description":"A ColdBox module that supplies two-factor authentication (2FA) methods for the login module: authenticator app codes (TOTP), recovery codes, per-user lockout, pluggable storage and encryption key rotation. No dependencies.",
+    "shortDescription":"Two-factor authentication (2FA) for the cblogin module: authenticator apps, email and SMS codes, recovery codes",
+    "description":"A ColdBox module that supplies two-factor authentication (2FA) methods for the cblogin module: authenticator app codes (TOTP), codes sent by email or SMS (Twilio or your own sender), recovery codes, per-user lockout and send limit, pluggable storage and encryption key rotation. No dependencies.",
     "type":"modules",
     "keywords":[
         "2FA",
@@ -23,6 +23,8 @@
         "TOTP",
         "authenticator",
         "recovery codes",
+        "SMS",
+        "Twilio",
         "login",
         "security"
     ],

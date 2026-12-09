@@ -1,7 +1,7 @@
 /**
  * A dummy user for the harness.
  */
-component implements="login.interfaces.ILoginUser" accessors="true" {
+component implements="cblogin.interfaces.ILoginUser" accessors="true" {
 
     property name="id"                          default="";
     property name="emailAddress"                default="";

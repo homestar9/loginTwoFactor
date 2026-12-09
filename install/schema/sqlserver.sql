@@ -1,15 +1,19 @@
 -- loginTwoFactor tables for Microsoft SQL Server.
--- Safe to run more than once: each table is created only when it is missing.
+-- Safe to run more than once: each table is created only when it is missing, and each column
+-- added since 0.x is added only when it is missing. Run it again to upgrade, BEFORE deploying
+-- the new version of the module.
 -- If you change the `tablePrefix` setting, change the three table names here to match.
 -- All times are whole seconds since 1970-01-01 UTC. 0 means "not set".
 
 IF OBJECT_ID( N'twoFactorUser', N'U' ) IS NULL
 BEGIN
-    -- One row per user who has started or finished setting up two-factor.
+    -- One row per user who has ever started setting up two-factor.
     CREATE TABLE twoFactorUser (
-        userId      VARCHAR(100) NOT NULL,
-        failedCount INT          NOT NULL CONSTRAINT DF_twoFactorUser_failedCount DEFAULT 0, -- wrong codes since the last correct one
-        lockedUntil BIGINT       NOT NULL CONSTRAINT DF_twoFactorUser_lockedUntil DEFAULT 0, -- the user is locked until this time
+        userId          VARCHAR(100) NOT NULL,
+        failedCount     INT          NOT NULL CONSTRAINT DF_twoFactorUser_failedCount DEFAULT 0,     -- wrong codes since the last correct one
+        lockedUntil     BIGINT       NOT NULL CONSTRAINT DF_twoFactorUser_lockedUntil DEFAULT 0,     -- the user is locked until this time
+        sendCount       INT          NOT NULL CONSTRAINT DF_twoFactorUser_sendCount DEFAULT 0,       -- codes sent in the current window
+        sendWindowStart BIGINT       NOT NULL CONSTRAINT DF_twoFactorUser_sendWindowStart DEFAULT 0, -- when the current send window began
         CONSTRAINT PK_twoFactorUser PRIMARY KEY ( userId )
     );
 END;
@@ -18,13 +22,16 @@ IF OBJECT_ID( N'twoFactorMethod', N'U' ) IS NULL
 BEGIN
     -- One row per method a user has. confirmedAt = 0 means set-up was started but not finished.
     CREATE TABLE twoFactorMethod (
-        userId      VARCHAR(100) NOT NULL,
-        methodId    VARCHAR(50)  NOT NULL,
-        secret      VARCHAR(512) NULL,     -- the encrypted authenticator secret
-        keyLabel    VARCHAR(16)  NULL,     -- which encryption key encrypted it
-        lastStep    BIGINT       NOT NULL CONSTRAINT DF_twoFactorMethod_lastStep DEFAULT 0,    -- the last 30-second step accepted, so a code works once
-        confirmedAt BIGINT       NOT NULL CONSTRAINT DF_twoFactorMethod_confirmedAt DEFAULT 0,
-        createdAt   BIGINT       NOT NULL,
+        userId        VARCHAR(100)  NOT NULL,
+        methodId      VARCHAR(50)   NOT NULL,
+        secret        VARCHAR(512)  NULL,     -- the encrypted authenticator secret
+        keyLabel      VARCHAR(16)   NULL,     -- which encryption key encrypted it
+        lastStep      BIGINT        NOT NULL CONSTRAINT DF_twoFactorMethod_lastStep DEFAULT 0,    -- the last 30-second step accepted, so a code works once
+        confirmedAt   BIGINT        NOT NULL CONSTRAINT DF_twoFactorMethod_confirmedAt DEFAULT 0,
+        createdAt     BIGINT        NOT NULL,
+        destination   NVARCHAR(320) NULL,     -- the email address or phone number a code is sent to
+        codeHash      VARCHAR(64)   NULL,     -- SHA-256 of the code last sent, until it is used
+        codeExpiresAt BIGINT        NOT NULL CONSTRAINT DF_twoFactorMethod_codeExpiresAt DEFAULT 0,
         CONSTRAINT PK_twoFactorMethod PRIMARY KEY ( userId, methodId )
     );
 END;
@@ -40,3 +47,20 @@ BEGIN
         CONSTRAINT PK_twoFactorRecoveryCode PRIMARY KEY ( userId, codeHash )
     );
 END;
+
+-- Upgrade from 0.x: the columns added in 1.0.0 for emailed and texted codes.
+
+IF COL_LENGTH( N'twoFactorUser', N'sendCount' ) IS NULL
+    ALTER TABLE twoFactorUser ADD sendCount INT NOT NULL CONSTRAINT DF_twoFactorUser_sendCount DEFAULT 0;
+
+IF COL_LENGTH( N'twoFactorUser', N'sendWindowStart' ) IS NULL
+    ALTER TABLE twoFactorUser ADD sendWindowStart BIGINT NOT NULL CONSTRAINT DF_twoFactorUser_sendWindowStart DEFAULT 0;
+
+IF COL_LENGTH( N'twoFactorMethod', N'destination' ) IS NULL
+    ALTER TABLE twoFactorMethod ADD destination NVARCHAR(320) NULL;
+
+IF COL_LENGTH( N'twoFactorMethod', N'codeHash' ) IS NULL
+    ALTER TABLE twoFactorMethod ADD codeHash VARCHAR(64) NULL;
+
+IF COL_LENGTH( N'twoFactorMethod', N'codeExpiresAt' ) IS NULL
+    ALTER TABLE twoFactorMethod ADD codeExpiresAt BIGINT NOT NULL CONSTRAINT DF_twoFactorMethod_codeExpiresAt DEFAULT 0;
