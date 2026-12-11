@@ -19,11 +19,11 @@ Run [`install/schema/sqlserver.sql`](../install/schema/sqlserver.sql) to create 
 | `twoFactorMethod` | method a user has | For an authenticator: the encrypted secret, the label of the key that encrypted it and the last code step used. For email or SMS: the address or number, and the hash and expiry of the last code sent. For both: when it was confirmed. |
 | `twoFactorRecoveryCode` | recovery code | The SHA-256 hash of the code and when it was used. |
 
-## Upgrading from 0.x
+## Upgrading from 0.2 or earlier
 
-Version 1.0.0 added five columns for codes sent by email and text message. **Run
+Version 0.3.0 added five columns for codes sent by email and text message. **Run
 `install/schema/sqlserver.sql` again, then deploy the new version.** The script adds only
-what is missing. Version 0.x keeps working on the upgraded tables, but 1.0.0 fails on the
+what is missing. Version 0.2 keeps working on the upgraded tables, but 0.3.0 fails on the
 old ones, and `cblogin` then refuses every login by a user with 2FA.
 
 A user whose data is removed (`resetUser()`, or turning off their last method) now keeps
@@ -75,7 +75,7 @@ from the module's GitHub repository into your own test suite (the installed pack
 the test harness out). Change `extends` to your base spec and override `getStorage()` to
 return your storage. It checks every promise the module relies on.
 
-### Upgrading a storage written for 0.x
+### Upgrading a storage written for 0.2 or earlier
 
 It keeps working for authenticator apps and recovery codes. Before you switch on
 `methods.email` or `methods.sms`, add:

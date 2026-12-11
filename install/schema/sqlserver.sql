@@ -48,7 +48,7 @@ BEGIN
     );
 END;
 
--- Upgrade from 0.x: the columns added in 1.0.0 for emailed and texted codes.
+-- Upgrade from 0.2 or earlier: the columns added in 0.3.0 for emailed and texted codes.
 
 IF COL_LENGTH( N'twoFactorUser', N'sendCount' ) IS NULL
     ALTER TABLE twoFactorUser ADD sendCount INT NOT NULL CONSTRAINT DF_twoFactorUser_sendCount DEFAULT 0;

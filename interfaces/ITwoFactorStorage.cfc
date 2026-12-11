@@ -33,8 +33,8 @@
  * past the lockout. With an ORM or query builder, use its "update where" call and read the
  * number of rows it changed.
  *
- * UPGRADING FROM 0.x. Version 1.0.0 added emailed and texted codes. A storage written for 0.x
- * keeps working for authenticator apps and recovery codes. Before switching on `methods.email`
+ * UPGRADING FROM 0.2 OR EARLIER. Version 0.3.0 added emailed and texted codes. A storage
+ * written for 0.2 keeps working for authenticator apps and recovery codes. Before switching on `methods.email`
  * or `methods.sms`, add saveCode(), consumeCode() and registerSend(), the `destination`
  * argument of savePendingMethod() and the changed deleteUser(), and pass the compliance test.
  */
