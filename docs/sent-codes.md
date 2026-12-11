@@ -141,4 +141,5 @@ working within minutes or once it is used. An authenticator secret, by contrast,
 whenever they are shown.
 
 **A changed account email does not change the 2FA email.** The address used for codes is the
-one confirmed at set-up. To change it, the user turns the method off and sets it up again.
+one confirmed at set-up. To change it, call `beginReplacement()` with the new address (see
+[Changing a number, address or authenticator](enrolment-screens.md#changing-a-number-address-or-authenticator)).

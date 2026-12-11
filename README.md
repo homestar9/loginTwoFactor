@@ -27,6 +27,7 @@ application shows the set-up screen in its own style, and the module does the re
 - Creates recovery codes and stores only their hashes.
 - Locks a user for 15 minutes after 5 wrong codes, across all of their methods.
 - Encrypts each authenticator secret before it is stored.
+- Lets a user change their number, address or authenticator app without turning 2FA off.
 - Lets you change the encryption key later without anyone setting up their app again.
 
 ## What your application provides

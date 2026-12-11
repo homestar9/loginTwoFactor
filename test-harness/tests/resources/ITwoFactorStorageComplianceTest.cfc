@@ -495,6 +495,148 @@ component extends="tests.resources.BaseSpec" {
 
             } );
 
+            describe( "replacing a confirmed method", function() {
+
+                beforeEach( function() {
+                    codeA = hash( "111111", "SHA-256" );
+                    codeB = hash( "222222", "SHA-256" );
+                    storage.savePendingMethod( userId, "sms", "", "", 1000, "+14155550142" );
+                    storage.confirmMethod( userId, "sms", 0, 1010 );
+                    storage.savePendingMethod( userId, "totp", "old-secret", "label001", 1000 );
+                    storage.confirmMethod( userId, "totp", 40, 1010 );
+                } );
+
+                it( "returns empty pending fields when nothing is being replaced", function() {
+                    var method = storage.getUser( userId ).methods.sms;
+
+                    expect( method.pendingSecret ).toBe( "" );
+                    expect( method.pendingKeyLabel ).toBe( "" );
+                    expect( method.pendingDestination ).toBe( "" );
+                } );
+
+                it( "keeps the confirmed values working while a replacement waits", function() {
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+                    storage.savePendingReplacement( userId, "sms", "", "", "+447700900123" );
+                    storage.savePendingReplacement( userId, "totp", "new-secret", "label002", "" );
+
+                    var record = storage.getUser( userId );
+
+                    expect( record.methods.sms.destination ).toBe( "+14155550142" );
+                    expect( record.methods.sms.pendingDestination ).toBe( "+447700900123" );
+                    expect( record.methods.totp.secret ).toBe( "old-secret" );
+                    expect( record.methods.totp.keyLabel ).toBe( "label001" );
+                    expect( record.methods.totp.lastStep ).toBe( 40 );
+                    expect( record.methods.totp.pendingSecret ).toBe( "new-secret" );
+                    expect( record.methods.totp.pendingKeyLabel ).toBe( "label002" );
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, true ) ).toBeTrue( "The old number's login code must still work." );
+                } );
+
+                it( "does nothing for a pending or missing method", function() {
+                    storage.savePendingMethod( userId, "email", "", "", 1000, "old@example.com" );
+                    storage.savePendingReplacement( userId, "email", "", "", "new@example.com" );
+                    storage.saveReplacementCode( userId, "email", codeA, 1600 );
+                    storage.savePendingReplacement( other, "sms", "", "", "+447700900123" );
+
+                    expect( storage.getUser( userId ).methods.email.pendingDestination ).toBe( "" );
+                    expect( storage.consumeReplacementCode( userId, "email", codeA, 1100 ) ).toBeFalse( "A pending method has nothing to replace." );
+                    expect( storage.getUser( other ) ).toBeEmpty();
+                } );
+
+                it( "swaps in the new destination once, with the code sent to it", function() {
+                    storage.savePendingReplacement( userId, "sms", "", "", "+447700900123" );
+                    storage.saveReplacementCode( userId, "sms", codeA, 1600 );
+
+                    expect( storage.consumeReplacementCode( userId, "sms", codeA, 1100 ) ).toBeTrue();
+                    expect( storage.consumeReplacementCode( userId, "sms", codeA, 1101 ) ).toBeFalse( "A replacement code accepted twice is not single use." );
+
+                    var method = storage.getUser( userId ).methods.sms;
+
+                    expect( method.destination ).toBe( "+447700900123" );
+                    expect( method.pendingDestination ).toBe( "" );
+                    expect( method.confirmedAt ).toBe( 1010 );
+                } );
+
+                it( "refuse a wrong, expired or cancelled replacement code", function() {
+                    storage.savePendingReplacement( userId, "sms", "", "", "+447700900123" );
+                    storage.saveReplacementCode( userId, "sms", codeA, 1600 );
+
+                    expect( storage.consumeReplacementCode( userId, "sms", codeB, 1100 ) ).toBeFalse( "wrong code" );
+                    expect( storage.consumeReplacementCode( userId, "sms", codeA, 1600 ) ).toBeFalse( "at the expiry time" );
+
+                    storage.savePendingReplacement( userId, "sms", "", "", "+447700900456" );
+
+                    expect( storage.consumeReplacementCode( userId, "sms", codeA, 1100 ) ).toBeFalse( "A code sent to an earlier number must not confirm a later one." );
+                    expect( storage.getUser( userId ).methods.sms.destination ).toBe( "+14155550142" );
+                } );
+
+                it( "keep the replacement code and the login code apart", function() {
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+                    storage.savePendingReplacement( userId, "sms", "", "", "+447700900123" );
+                    storage.saveReplacementCode( userId, "sms", codeB, 1600 );
+
+                    expect( storage.consumeCode( userId, "sms", codeB, 1100, true ) ).toBeFalse( "A code sent to the new number must never log in on the old one." );
+                    expect( storage.consumeReplacementCode( userId, "sms", codeA, 1100 ) ).toBeFalse( "A login code must not confirm a new number." );
+                } );
+
+                it( "clear the old number's login code when the new number is swapped in", function() {
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+                    storage.savePendingReplacement( userId, "sms", "", "", "+447700900123" );
+                    storage.saveReplacementCode( userId, "sms", codeB, 1600 );
+                    storage.consumeReplacementCode( userId, "sms", codeB, 1100 );
+
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, true ) ).toBeFalse( "A code sent to the old number must stop working." );
+                } );
+
+                it( "swaps in the new secret once, only when it is the one that was read", function() {
+                    storage.savePendingReplacement( userId, "totp", "new-secret", "label002", "" );
+
+                    expect( storage.confirmReplacementSecret( userId, "totp", "stale-secret", 60 ) ).toBeFalse();
+                    expect( storage.getUser( userId ).methods.totp.secret ).toBe( "old-secret" );
+
+                    expect( storage.confirmReplacementSecret( userId, "totp", "new-secret", 60 ) ).toBeTrue();
+                    expect( storage.confirmReplacementSecret( userId, "totp", "new-secret", 61 ) ).toBeFalse();
+
+                    var method = storage.getUser( userId ).methods.totp;
+
+                    expect( method.secret ).toBe( "new-secret" );
+                    expect( method.keyLabel ).toBe( "label002" );
+                    expect( method.lastStep ).toBe( 60 );
+                    expect( method.confirmedAt ).toBe( 1010 );
+                    expect( method.pendingSecret ).toBe( "" );
+                    expect( method.pendingKeyLabel ).toBe( "" );
+                } );
+
+                it( "never hand out the replacement code", function() {
+                    storage.savePendingReplacement( userId, "sms", "", "", "+447700900123" );
+                    storage.saveReplacementCode( userId, "sms", codeA, 1600 );
+
+                    var method = storage.getUser( userId ).methods.sms;
+
+                    expect( method ).notToHaveKey( "pendingCodeHash" );
+                    expect( method ).notToHaveKey( "pendingCodeExpiresAt" );
+                    expect( serializeJSON( storage.getUser( userId ) ) ).notToInclude( codeA );
+                } );
+
+                it( "are removed with the method or the user", function() {
+                    storage.savePendingReplacement( userId, "sms", "", "", "+447700900123" );
+                    storage.saveReplacementCode( userId, "sms", codeA, 1600 );
+                    storage.deleteMethod( userId, "sms" );
+                    storage.savePendingMethod( userId, "sms", "", "", 2000, "+14155550142" );
+                    storage.confirmMethod( userId, "sms", 0, 2010 );
+
+                    expect( storage.getUser( userId ).methods.sms.pendingDestination ).toBe( "" );
+                    expect( storage.consumeReplacementCode( userId, "sms", codeA, 1100 ) ).toBeFalse();
+
+                    storage.savePendingReplacement( userId, "totp", "new-secret", "label002", "" );
+                    storage.deleteUser( userId );
+                    storage.savePendingMethod( userId, "totp", "fresh", "label001", 3000 );
+                    storage.confirmMethod( userId, "totp", 70, 3010 );
+
+                    expect( storage.confirmReplacementSecret( userId, "totp", "new-secret", 80 ) ).toBeFalse();
+                } );
+
+            } );
+
             describe( "moving secrets to another key", function() {
 
                 beforeEach( function() {

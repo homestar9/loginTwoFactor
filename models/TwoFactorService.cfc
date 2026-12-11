@@ -46,13 +46,15 @@ component singleton accessors="true" {
      *
      * {
      *     enabled                : true when the user must enter a code at login,
-     *     methods                : { totp, sms, email : { confirmed, pending, destination } },
+     *     methods                : { totp, sms, email : { confirmed, pending, destination, replacing, pendingDestination } },
      *     recoveryCodesRemaining : unused recovery codes,
      *     locked                 : true while the user is locked out after wrong codes,
      *     lockedUntil            : when the lock ends, in seconds since 1970 (0 = not locked)
      * }
      *
      * `destination` is the masked address or number ("d***@example.com", "**** 42", with bullets), or "".
+     * `replacing` is true while a replacement started with beginReplacement() waits for its
+     * code, and `pendingDestination` is then the masked new address or number.
      *
      * @user The host's user object.
      */
@@ -68,7 +70,13 @@ component singleton accessors="true" {
         };
 
         for ( var methodId in variables.REAL_METHODS ) {
-            status.methods[ methodId ] = { "confirmed" : false, "pending" : false, "destination" : "" };
+            status.methods[ methodId ] = {
+                "confirmed"          : false,
+                "pending"            : false,
+                "destination"        : "",
+                "replacing"          : false,
+                "pendingDestination" : ""
+            };
         }
 
         if ( record.isEmpty() ) {
@@ -81,6 +89,12 @@ component singleton accessors="true" {
                 status.methods[ methodId ].confirmed   = method.confirmedAt > 0;
                 status.methods[ methodId ].pending     = method.confirmedAt == 0;
                 status.methods[ methodId ].destination = variables.sentCodes.mask( methodId, destinationOf( method ) );
+                if ( method.confirmedAt > 0 ) {
+                    var pendingSecret      = fieldOf( method, "pendingSecret" );
+                    var pendingDestination = fieldOf( method, "pendingDestination" );
+                    status.methods[ methodId ].replacing          = len( pendingSecret ) || len( pendingDestination );
+                    status.methods[ methodId ].pendingDestination = variables.sentCodes.mask( methodId, pendingDestination );
+                }
             }
         }
 
@@ -138,7 +152,7 @@ component singleton accessors="true" {
      * Throws:
      *  - `loginTwoFactor.UnknownMethod`        the method id is not one this module offers
      *  - `loginTwoFactor.MethodDisabled`       the method is switched off in settings
-     *  - `loginTwoFactor.AlreadyEnrolled`      the method is already confirmed; call disableMethod() first
+     *  - `loginTwoFactor.AlreadyEnrolled`      the method is already confirmed; use beginReplacement() to move it
      *  - `loginTwoFactor.EncryptionKeyProblem` "totp" only: the encryptionKey setting is missing or wrong
      *  - `loginTwoFactor.SenderNotReady`       "sms" or "email": the sender is missing or not configured
      *  - `loginTwoFactor.InvalidDestination`   "sms" or "email": the number or address is not usable
@@ -155,29 +169,10 @@ component singleton accessors="true" {
         string accountName = "",
         string destination = ""
     ) {
-        requireRealMethod( arguments.methodId );
-
-        if ( !isSwitchedOn( arguments.methodId ) ) {
-            throw( type = "loginTwoFactor.MethodDisabled", message = "The [#arguments.methodId#] method is switched off in the loginTwoFactor settings." );
-        }
-
-        var userId = requireId( arguments.user );
-        var isSent = isSentMethod( arguments.methodId );
-
-        if ( isSent && !isSenderReady( arguments.methodId ) ) {
-            variables.log.error( "loginTwoFactor: nobody can set up the [#arguments.methodId#] method because its sender (the senders.#arguments.methodId# setting) is missing or not configured." );
-            throw( type = "loginTwoFactor.SenderNotReady", message = "Two-factor set-up is unavailable: codes cannot be sent by #arguments.methodId# right now." );
-        }
-
-        if ( !isSent && !variables.cipher.isReady() ) {
-            variables.log.error( "loginTwoFactor: nobody can set up an authenticator app because the encryptionKey setting is missing or invalid. Create a key with generateSecretKey( ""AES"", 256 )." );
-            throw( type = "loginTwoFactor.EncryptionKeyProblem", message = "Two-factor set-up is unavailable: the encryption key is missing or invalid." );
-        }
-
-        // Checked before anything is stored or sent.
-        var normalised = isSent
-            ? variables.sentCodes.normaliseDestination( arguments.methodId, arguments.destination, variables.settings.smsCountryCodes )
-            : "";
+        var setUp      = prepareSetUp( arguments.user, arguments.methodId, arguments.destination );
+        var userId     = setUp.userId;
+        var isSent     = setUp.isSent;
+        var normalised = setUp.destination;
 
         var storage = getStorageInstance();
         var record  = storage.getUser( userId );
@@ -289,6 +284,138 @@ component singleton accessors="true" {
         }
 
         return result;
+    }
+
+    /**
+     * beginReplacement
+     *
+     * Starts moving a CONFIRMED method to a new phone number, email address or authenticator
+     * app, without turning two-factor off. The method keeps working at login, with its old
+     * number, address or app, until confirmReplacement() succeeds. Recovery codes, the lockout
+     * and the send count are left alone. Calling this again replaces the unfinished attempt.
+     *
+     * It returns what beginEnrolment() returns: for "totp" `{ methodId, secret, otpAuthUri }`
+     * (a NEW secret: show it as a QR code), for "sms" and "email" `{ methodId, destination,
+     * sent }`, with a code sent to the new destination. Call it with named arguments:
+     *
+     *     beginReplacement( user = user, methodId = "sms", destination = rc.phone )
+     *
+     * The module does not ask for a code from the current method. Ask for one first, with
+     * verifyCode(): otherwise anyone holding the user's session can move their second step to
+     * a phone of their own. verifyCode() also takes a recovery code, which covers a lost phone.
+     *
+     * Throws what beginEnrolment() throws, except `AlreadyEnrolled`, and:
+     *  - `loginTwoFactor.NotEnrolled` the method is not confirmed for this user; use beginEnrolment()
+     *
+     * @user        The host's user object.
+     * @methodId    The method to move: "totp", "sms" or "email".
+     * @accountName "totp" only: what the authenticator app shows for the account. Empty uses `user.getUsername()`.
+     * @destination "sms" or "email" only: the new phone number (international form) or email address.
+     */
+    struct function beginReplacement(
+        required any user,
+        required string methodId,
+        string accountName = "",
+        string destination = ""
+    ) {
+        var setUp   = prepareSetUp( arguments.user, arguments.methodId, arguments.destination );
+        var storage = getStorageInstance();
+        var record  = storage.getUser( setUp.userId );
+
+        if ( record.isEmpty() || !record.methods.keyExists( arguments.methodId ) || record.methods[ arguments.methodId ].confirmedAt == 0 ) {
+            throw( type = "loginTwoFactor.NotEnrolled", message = "The [#arguments.methodId#] method is not set up for this user, so there is nothing to replace." );
+        }
+
+        if ( setUp.isSent ) {
+            // Saving the pending replacement also cancels a code sent for an earlier attempt.
+            storage.savePendingReplacement( setUp.userId, arguments.methodId, "", "", setUp.destination );
+            return {
+                "methodId"    : arguments.methodId,
+                "destination" : variables.sentCodes.mask( arguments.methodId, setUp.destination ),
+                "sent"        : issueCode( arguments.user, setUp.userId, arguments.methodId, setUp.destination, true )
+            };
+        }
+
+        var secret    = variables.totp.generateSecret();
+        var encrypted = variables.cipher.encrypt( secret );
+
+        storage.savePendingReplacement( setUp.userId, arguments.methodId, encrypted.secret, encrypted.keyLabel, "" );
+
+        return {
+            "methodId"   : arguments.methodId,
+            "secret"     : secret,
+            "otpAuthUri" : variables.totp.buildOtpAuthUri(
+                secret,
+                len( arguments.accountName ) ? arguments.accountName : arguments.user.getUsername(),
+                variables.settings.issuer
+            )
+        };
+    }
+
+    /**
+     * confirmReplacement
+     *
+     * Finishes a replacement started with beginReplacement() once the user has typed a
+     * correct code: from their new app for "totp", or the code sent to the new destination
+     * for "sms" and "email". The new secret or destination then takes the old one's place in
+     * one step. Returns true when it did.
+     *
+     * Returns false when the code is wrong or expired, nothing is waiting to be confirmed, or
+     * (for "sms" and "email") the user is locked out. A sent code is checked like a code at
+     * login: each try counts toward the lockout.
+     *
+     * Throws `loginTwoFactor.EncryptionKeyProblem` ("totp") when the new secret cannot be
+     * decrypted, for example because its key was removed. Call beginReplacement() again.
+     *
+     * @user     The host's user object.
+     * @methodId The method being moved.
+     * @code     The code the user typed.
+     */
+    boolean function confirmReplacement( required any user, required string methodId, required string code ) {
+        requireRealMethod( arguments.methodId );
+
+        var userId  = requireId( arguments.user );
+        var storage = getStorageInstance();
+        var record  = storage.getUser( userId );
+        var now     = getEpochSeconds();
+
+        if ( record.isEmpty() || !record.methods.keyExists( arguments.methodId ) || record.methods[ arguments.methodId ].confirmedAt == 0 ) {
+            return false;
+        }
+
+        var method = record.methods[ arguments.methodId ];
+
+        if ( isSentMethod( arguments.methodId ) ) {
+            if ( !len( fieldOf( method, "pendingDestination" ) ) ) {
+                return false;
+            }
+            // Counted before the check, as at login.
+            if ( !registerAttempt( userId, now ) ) {
+                return false;
+            }
+            if ( !storage.consumeReplacementCode( userId, arguments.methodId, variables.sentCodes.toHash( arguments.code ), now ) ) {
+                return false;
+            }
+            storage.clearFailures( userId );
+            return true;
+        }
+
+        var pendingSecret = fieldOf( method, "pendingSecret" );
+        if ( !len( pendingSecret ) ) {
+            return false;
+        }
+
+        var step = variables.totp.matchStep(
+            variables.cipher.decrypt( pendingSecret, fieldOf( method, "pendingKeyLabel" ) ),
+            cleanCode( arguments.code ),
+            now
+        );
+        if ( step == 0 ) {
+            return false;
+        }
+
+        // The swap records the step, so the code that confirmed it cannot also log in.
+        return storage.confirmReplacementSecret( userId, arguments.methodId, pendingSecret, step );
     }
 
     /**
@@ -746,12 +873,15 @@ component singleton accessors="true" {
      * @userId      The user's storage id.
      * @methodId    "sms" or "email".
      * @destination The address or number, unmasked.
+     * @replacement True when the code confirms a replacement's new destination. It is then
+     *              stored apart from the login code, so it can never log in.
      */
     private boolean function issueCode(
         required any user,
         required string userId,
         required string methodId,
-        required string destination
+        required string destination,
+        boolean replacement = false
     ) {
         if ( !len( arguments.destination ) || !isSenderReady( arguments.methodId ) ) {
             return false;
@@ -765,8 +895,14 @@ component singleton accessors="true" {
             return false;
         }
 
-        var code = variables.sentCodes.generate();
-        storage.saveCode( arguments.userId, arguments.methodId, variables.sentCodes.toHash( code ), now + ( variables.settings.codeMinutes * 60 ) );
+        var code      = variables.sentCodes.generate();
+        var codeHash  = variables.sentCodes.toHash( code );
+        var expiresAt = now + ( variables.settings.codeMinutes * 60 );
+        if ( arguments.replacement ) {
+            storage.saveReplacementCode( arguments.userId, arguments.methodId, codeHash, expiresAt );
+        } else {
+            storage.saveCode( arguments.userId, arguments.methodId, codeHash, expiresAt );
+        }
 
         var sent = false;
         try {
@@ -809,7 +945,61 @@ component singleton accessors="true" {
      * @method One method from storage.getUser().
      */
     private string function destinationOf( required struct method ) {
-        return arguments.method.keyExists( "destination" ) && !isNull( arguments.method.destination ) ? arguments.method.destination : "";
+        return fieldOf( arguments.method, "destination" );
+    }
+
+    /**
+     * fieldOf
+     *
+     * One text field of a stored method, or "" when the storage did not return it. A storage
+     * written for an older version lacks the newer fields and must keep working.
+     *
+     * @method One method from storage.getUser().
+     * @name   The field, such as "destination" or "pendingSecret".
+     */
+    private string function fieldOf( required struct method, required string name ) {
+        return arguments.method.keyExists( arguments.name ) && !isNull( arguments.method[ arguments.name ] ) ? arguments.method[ arguments.name ] : "";
+    }
+
+    /**
+     * prepareSetUp
+     *
+     * The checks beginEnrolment() and beginReplacement() share, made before anything is
+     * stored or sent. Returns `{ userId, isSent, destination }`, with `destination`
+     * normalised ("" for "totp"). Throws `UnknownMethod`, `MethodDisabled`, `InvalidUser`,
+     * `SenderNotReady`, `EncryptionKeyProblem` or `InvalidDestination`.
+     *
+     * @user        The host's user object.
+     * @methodId    The method being set up.
+     * @destination The phone number or email address as typed, or "".
+     */
+    private struct function prepareSetUp( required any user, required string methodId, required string destination ) {
+        requireRealMethod( arguments.methodId );
+
+        if ( !isSwitchedOn( arguments.methodId ) ) {
+            throw( type = "loginTwoFactor.MethodDisabled", message = "The [#arguments.methodId#] method is switched off in the loginTwoFactor settings." );
+        }
+
+        var userId = requireId( arguments.user );
+        var isSent = isSentMethod( arguments.methodId );
+
+        if ( isSent && !isSenderReady( arguments.methodId ) ) {
+            variables.log.error( "loginTwoFactor: nobody can set up the [#arguments.methodId#] method because its sender (the senders.#arguments.methodId# setting) is missing or not configured." );
+            throw( type = "loginTwoFactor.SenderNotReady", message = "Two-factor set-up is unavailable: codes cannot be sent by #arguments.methodId# right now." );
+        }
+
+        if ( !isSent && !variables.cipher.isReady() ) {
+            variables.log.error( "loginTwoFactor: nobody can set up an authenticator app because the encryptionKey setting is missing or invalid. Create a key with generateSecretKey( ""AES"", 256 )." );
+            throw( type = "loginTwoFactor.EncryptionKeyProblem", message = "Two-factor set-up is unavailable: the encryption key is missing or invalid." );
+        }
+
+        return {
+            "userId"      : userId,
+            "isSent"      : isSent,
+            "destination" : isSent
+                ? variables.sentCodes.normaliseDestination( arguments.methodId, arguments.destination, variables.settings.smsCountryCodes )
+                : ""
+        };
     }
 
     /**

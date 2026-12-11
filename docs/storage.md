@@ -16,15 +16,19 @@ Run [`install/schema/sqlserver.sql`](../install/schema/sqlserver.sql) to create 
 | Table | One row per | Holds |
 | --- | --- | --- |
 | `twoFactorUser` | user | The count of wrong codes, the time a lock ends, and the count of codes sent in the current window. |
-| `twoFactorMethod` | method a user has | For an authenticator: the encrypted secret, the label of the key that encrypted it and the last code step used. For email or SMS: the address or number, and the hash and expiry of the last code sent. For both: when it was confirmed. |
+| `twoFactorMethod` | method a user has | For an authenticator: the encrypted secret, the label of the key that encrypted it and the last code step used. For email or SMS: the address or number, and the hash and expiry of the last code sent. For both: when it was confirmed, and a replacement waiting to be confirmed (the `pending...` columns). |
 | `twoFactorRecoveryCode` | recovery code | The SHA-256 hash of the code and when it was used. |
 
-## Upgrading from 0.2 or earlier
+## Upgrading
 
-Version 0.3.0 added five columns for codes sent by email and text message. **Run
-`install/schema/sqlserver.sql` again, then deploy the new version.** The script adds only
-what is missing. Version 0.2 keeps working on the upgraded tables, but 0.3.0 fails on the
-old ones, and `cblogin` then refuses every login by a user with 2FA.
+**Run `install/schema/sqlserver.sql` again, then deploy the new version.** The script adds
+only the columns that are missing, so it is safe to run on any earlier version's tables.
+An older version keeps working on the upgraded tables, but a newer version fails on old
+ones, and `cblogin` then refuses every login by a user with 2FA.
+
+- Version 0.3.0 added five columns for codes sent by email and text message.
+- The next version adds five `pending...` columns to `twoFactorMethod`, for replacing a
+  confirmed method (`beginReplacement()`).
 
 A user whose data is removed (`resetUser()`, or turning off their last method) now keeps
 their row in `twoFactorUser`, so the send limit cannot be reset by turning a method off and
@@ -43,7 +47,7 @@ Things to know:
 
 ## Writing your own storage
 
-Write a component with the sixteen methods in `ITwoFactorStorage.cfc`, map it in WireBox,
+Write a component with the twenty methods in `ITwoFactorStorage.cfc`, map it in WireBox,
 and name it in the `storage` setting. The interface file documents each method.
 `MemoryTwoFactorStorage.cfc` is the shortest complete example and
 `SqlTwoFactorStorage.cfc` is the one to copy for a database.
@@ -52,9 +56,9 @@ You do not need `implements`. The module only calls the methods.
 
 ### The one rule that matters
 
-Seven methods answer the question "did I make this change?" and return a boolean:
+Nine methods answer the question "did I make this change?" and return a boolean:
 `confirmMethod`, `registerAttempt`, `advanceStep`, `consumeRecoveryCode`, `updateSecret`,
-`consumeCode` and `registerSend`.
+`consumeCode`, `registerSend`, `consumeReplacementCode` and `confirmReplacementSecret`.
 
 Each must check its condition and make its change **in one step**. In SQL that is a single
 `UPDATE ... WHERE <condition>`, and the number of rows it changed is the answer.
@@ -65,7 +69,7 @@ of guesses get past the lockout.
 
 With an ORM or query builder, use its "update where" call (in qb,
 `.where( ... ).update( ... )`) and read the number of rows it changed from what it
-returns. Do not use the entity's load, change and save cycle for these seven methods.
+returns. Do not use the entity's load, change and save cycle for these nine methods.
 
 ### Prove it with the compliance test
 
@@ -87,3 +91,16 @@ It keeps working for authenticator apps and recovery codes. Before you switch on
 - the new `deleteUser()` rule: keep the send count.
 
 Then run the compliance test again.
+
+### Upgrading a storage written for 0.3
+
+It keeps working for everything except replacing a confirmed method. Before you offer
+`beginReplacement()`, add:
+
+- `savePendingReplacement()`, `saveReplacementCode()`, `consumeReplacementCode()` and
+  `confirmReplacementSecret()`;
+- `pendingSecret`, `pendingKeyLabel` and `pendingDestination` in what `getUser()` returns
+  for each method.
+
+Keep the replacement code apart from the login code: a code sent to a new number must never
+log in on the old one. Then run the compliance test again.

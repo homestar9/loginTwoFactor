@@ -25,6 +25,30 @@ Keep this comment above [Unreleased]. Release commands use the notes below
 
 ## [Unreleased]
 
+### Upgrading from 0.3
+
+1. Run `install/schema/sqlserver.sql` again, **then** deploy this version. The script adds
+   five `pending...` columns to `twoFactorMethod`.
+2. A storage of your own keeps working for everything else. Before offering replacement,
+   add the four new storage methods (see `docs/storage.md`).
+
+### Added
+
+- `TwoFactorService.beginReplacement()` and `confirmReplacement()` change a confirmed
+  method to a new phone number, email address or authenticator app without turning 2FA
+  off. The old one keeps working at login until a code proves the new one. Recovery codes,
+  the lockout and the send limit are left alone. Ask for a code from the current method
+  first (see `docs/enrolment-screens.md`).
+- `getStatus()` reports `replacing` and `pendingDestination` for each method.
+- Storage methods `savePendingReplacement()`, `saveReplacementCode()`,
+  `consumeReplacementCode()` and `confirmReplacementSecret()`, with specs in the storage
+  compliance test.
+
+### Fixed
+
+- The docs, the storage interface and the schema script said sent codes arrived in 1.0.0.
+  They arrived in 0.3.0.
+
 ## [0.3.0] - 2026-12-09
 
 ### Upgrading from 0.x

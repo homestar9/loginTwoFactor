@@ -45,7 +45,10 @@ alone when `getMethods()` returns `[]`. Every rule below follows from that.
    affected-row count is the answer. Keep load-check-save out of them. `change()` in
    `SqlTwoFactorStorage` throws when the driver reports no count; keep that.
    `consumeCode()` checks `confirmedAt` in its own `WHERE`, so a pending method's code
-   never logs in.
+   never logs in. The replacement swaps (`consumeReplacementCode()`,
+   `confirmReplacementSecret()`) check the proof and move the pending value in the same
+   `UPDATE`, so the value swapped in is always the one that was proved. A replacement code
+   has its own column and never logs in.
 6. **`idOf()` is the only place a user becomes a storage key.** A second way of writing an
    id makes a lookup miss, which reads as "no 2FA".
 7. **The provider declares no `implements`**, so the module loads without `cblogin`. The

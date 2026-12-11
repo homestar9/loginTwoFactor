@@ -5,7 +5,7 @@
     Status: <strong>#prc.status.enabled ? "ON" : "off"#</strong>.
     <cfloop list="totp,sms,email" index="methodId">
         #methodId#: #prc.status.methods[ methodId ].confirmed ? "on" : ( prc.status.methods[ methodId ].pending ? "started" : "off" )#
-        #encodeForHtml( prc.status.methods[ methodId ].destination )#.
+        #encodeForHtml( prc.status.methods[ methodId ].destination )#<cfif prc.status.methods[ methodId ].replacing> (changing to #encodeForHtml( prc.status.methods[ methodId ].pendingDestination )#)</cfif>.
     </cfloop>
     Recovery codes left: #prc.status.recoveryCodesRemaining#.
     <cfif prc.status.locked>Locked out after wrong codes.</cfif>
@@ -13,6 +13,10 @@
 
 <cfif prc.flash.keyExists( "error" )>
     <p><strong>#encodeForHtml( prc.flash.error )#</strong></p>
+</cfif>
+
+<cfif prc.flash.keyExists( "replaced" )>
+    <p><strong>The #encodeForHtml( prc.flash.replaced )# method was changed.</strong> Recovery codes are unchanged.</p>
 </cfif>
 
 <cfif prc.flash.keyExists( "recoveryCodes" )>
@@ -77,6 +81,30 @@
         <input type="hidden" name="methodId" value="email">
         <input type="email" name="destination" placeholder="twofactor@domain.com">
         <button type="submit">Set up email codes</button>
+    </form>
+</cfif>
+
+<cfif prc.status.methods.totp.confirmed>
+    <form method="post" action="/enrol/begin">
+        <input type="hidden" name="methodId" value="totp">
+        <input type="hidden" name="replace" value="true">
+        <button type="submit">Move to a new authenticator app</button>
+    </form>
+</cfif>
+<cfif prc.status.methods.sms.confirmed>
+    <form method="post" action="/enrol/begin">
+        <input type="hidden" name="methodId" value="sms">
+        <input type="hidden" name="replace" value="true">
+        <input type="tel" name="destination" placeholder="+447700900123">
+        <button type="submit">Change the text message number</button>
+    </form>
+</cfif>
+<cfif prc.status.methods.email.confirmed>
+    <form method="post" action="/enrol/begin">
+        <input type="hidden" name="methodId" value="email">
+        <input type="hidden" name="replace" value="true">
+        <input type="email" name="destination" placeholder="new@domain.com">
+        <button type="submit">Change the email address</button>
     </form>
 </cfif>
 
