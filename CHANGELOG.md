@@ -25,6 +25,8 @@ Keep this comment above [Unreleased]. Release commands use the notes below
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-11
+
 ### Upgrading from 0.4
 
 A storage of your own keeps working. Before calling `cancelReplacement()`, add the new
