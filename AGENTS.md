@@ -110,6 +110,10 @@ Supported: Adobe 2023, Lucee 6, BoxLang 1. A change is finished when
   `enrolSent()` in `BaseSpec`); emails go to cbmailservices' InMemory mailer
   (`lastEmailedCode()`). `deleteUser()` keeps a row, so specs on the application's storage
   clean up with `purgeFromAppStorage()`.
+- `tests/resources/ITwoFactorEnrolmentStepsComplianceTest.cfc` is a copy of `cblogin`'s
+  test for the set-up steps, with the same rule: from `function run()` down it stays
+  identical. It runs the shipped provider, not `CompliantProvider`, until the harness's
+  `cblogin` has `ITwoFactorEnrolmentSteps` to declare.
 - `ITwoFactorStorageComplianceTest.cfc` is the contract hosts copy. A new storage rule
   goes there, and both shipped storages must pass it.
 - `TwoFactorServiceSpec` runs twice: on memory, and through `SqlTwoFactorServiceSpec` on
