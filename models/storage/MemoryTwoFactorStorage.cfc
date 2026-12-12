@@ -31,16 +31,19 @@ component singleton {
                 }
             }
 
-            // Copies without the sent code: the interface never hands it out.
+            // Copies without the sent codes: the interface never hands them out.
             var methods = {};
             for ( var methodId in record.methods ) {
                 var method          = record.methods[ methodId ];
                 methods[ methodId ] = {
-                    "secret"      : method.secret,
-                    "keyLabel"    : method.keyLabel,
-                    "lastStep"    : method.lastStep,
-                    "confirmedAt" : method.confirmedAt,
-                    "destination" : method.destination
+                    "secret"             : method.secret,
+                    "keyLabel"           : method.keyLabel,
+                    "lastStep"           : method.lastStep,
+                    "confirmedAt"        : method.confirmedAt,
+                    "destination"        : method.destination,
+                    "pendingSecret"      : method.pendingSecret,
+                    "pendingKeyLabel"    : method.pendingKeyLabel,
+                    "pendingDestination" : method.pendingDestination
                 };
             }
 
@@ -98,6 +101,7 @@ component singleton {
                 "codeHash"      : "",
                 "codeExpiresAt" : 0
             };
+            clearReplacement( methods[ arguments.methodId ] );
         }
     }
 
@@ -345,6 +349,118 @@ component singleton {
     }
 
     /**
+     * savePendingReplacement
+     *
+     * @userId      The user's id.
+     * @methodId    The method.
+     * @secret      The new encrypted secret, or "".
+     * @keyLabel    Which encryption key encrypted it, or "".
+     * @destination The new address or number, or "".
+     */
+    void function savePendingReplacement(
+        required string userId,
+        required string methodId,
+        required string secret,
+        required string keyLabel,
+        required string destination
+    ) {
+        lock name="loginTwoFactor-memory-storage" type="exclusive" timeout="10" {
+            var method = findMethod( arguments.userId, arguments.methodId );
+            if ( method.isEmpty() || method.confirmedAt == 0 ) {
+                return;
+            }
+            clearReplacement( method );
+            method.pendingSecret      = arguments.secret;
+            method.pendingKeyLabel    = arguments.keyLabel;
+            method.pendingDestination = arguments.destination;
+        }
+    }
+
+    /**
+     * saveReplacementCode
+     *
+     * @userId    The user's id.
+     * @methodId  The method.
+     * @codeHash  The hash of the code.
+     * @expiresAt When the code stops working.
+     */
+    void function saveReplacementCode( required string userId, required string methodId, required string codeHash, required numeric expiresAt ) {
+        lock name="loginTwoFactor-memory-storage" type="exclusive" timeout="10" {
+            var method = findMethod( arguments.userId, arguments.methodId );
+            if ( method.isEmpty() || method.confirmedAt == 0 || !len( method.pendingDestination ) ) {
+                return;
+            }
+            method.pendingCodeHash      = arguments.codeHash;
+            method.pendingCodeExpiresAt = arguments.expiresAt;
+        }
+    }
+
+    /**
+     * consumeReplacementCode
+     *
+     * @userId   The user's id.
+     * @methodId The method.
+     * @codeHash The hash of the submitted code.
+     * @now      The current time.
+     */
+    boolean function consumeReplacementCode(
+        required string userId,
+        required string methodId,
+        required string codeHash,
+        required numeric now
+    ) {
+        lock name="loginTwoFactor-memory-storage" type="exclusive" timeout="10" {
+            var method = findMethod( arguments.userId, arguments.methodId );
+            if (
+                method.isEmpty() ||
+                method.confirmedAt == 0 ||
+                !len( method.pendingCodeHash ) ||
+                compare( method.pendingCodeHash, arguments.codeHash ) != 0 ||
+                method.pendingCodeExpiresAt <= arguments.now
+            ) {
+                return false;
+            }
+            method.destination   = method.pendingDestination;
+            method.codeHash      = "";
+            method.codeExpiresAt = 0;
+            clearReplacement( method );
+            return true;
+        }
+    }
+
+    /**
+     * confirmReplacementSecret
+     *
+     * @userId        The user's id.
+     * @methodId      The method.
+     * @pendingSecret The pending secret that was read.
+     * @step          The step of the code used.
+     */
+    boolean function confirmReplacementSecret(
+        required string userId,
+        required string methodId,
+        required string pendingSecret,
+        required numeric step
+    ) {
+        lock name="loginTwoFactor-memory-storage" type="exclusive" timeout="10" {
+            var method = findMethod( arguments.userId, arguments.methodId );
+            if (
+                method.isEmpty() ||
+                method.confirmedAt == 0 ||
+                !len( method.pendingSecret ) ||
+                compare( method.pendingSecret, arguments.pendingSecret ) != 0
+            ) {
+                return false;
+            }
+            method.secret   = method.pendingSecret;
+            method.keyLabel = method.pendingKeyLabel;
+            method.lastStep = arguments.step;
+            clearReplacement( method );
+            return true;
+        }
+    }
+
+    /**
      * countSecretsByKey
      */
     struct function countSecretsByKey() {
@@ -416,6 +532,21 @@ component singleton {
             method.keyLabel = arguments.newKeyLabel;
             return true;
         }
+    }
+
+    /**
+     * clearReplacement
+     *
+     * Empties the pending replacement fields of one live method record. Call it inside the lock.
+     *
+     * @method The live method record.
+     */
+    private void function clearReplacement( required struct method ) {
+        arguments.method.pendingSecret        = "";
+        arguments.method.pendingKeyLabel      = "";
+        arguments.method.pendingDestination   = "";
+        arguments.method.pendingCodeHash      = "";
+        arguments.method.pendingCodeExpiresAt = 0;
     }
 
     /**

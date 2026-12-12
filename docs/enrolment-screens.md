@@ -153,6 +153,8 @@ var status = twoFactor.getStatus( auth.getUser() );
 | `methods.totp.pending` | True when set-up was started but not finished. |
 | `methods.sms`, `methods.email` | The same two keys, for text messages and email. |
 | `methods.sms.destination` | The number codes go to, masked ("•••• 42"). "" when there is none. The same for `email`. |
+| `methods.sms.replacing` | True while a change of number waits for its code (see below). The same for `totp` and `email`. |
+| `methods.sms.pendingDestination` | The new number, masked, while `replacing` is true. "" otherwise. The same for `email`. |
 | `recoveryCodesRemaining` | Unused recovery codes. Suggest new ones when this is low. |
 | `locked` | True while the user is locked out after wrong codes. |
 | `lockedUntil` | When the lock ends, in seconds since 1970. 0 when not locked. |
@@ -169,13 +171,54 @@ var status = twoFactor.getStatus( auth.getUser() );
 Ask for the user's password again before turning 2FA off or issuing new recovery codes.
 Someone who finds an unlocked computer should not be able to remove the second step.
 
-To move to a new phone, or to change the number or address codes are sent to, a user turns
-the method off and sets it up again. `beginEnrolment()` refuses while the method is on.
-
 Do not offer `disableMethod()` as a "cancel set-up" button. It also deletes a method that is
 already confirmed, so it would turn 2FA off without the password check above. There is
 nothing to cancel: an unfinished set-up is never asked for at login, and the next
 `beginEnrolment()` replaces it.
+
+## Changing a number, address or authenticator
+
+A user who gets a new phone number, email address or phone for their authenticator app
+changes the method in place. The old number, address or app keeps working at login until
+the new one is proved with a code. Recovery codes, the lockout and the send limit are left
+alone, and the user is never without 2FA.
+
+First ask for a code from the method the user has now, and check it with `verifyCode()`.
+Without that, anyone who finds an unlocked computer could move the second step to their
+own phone. `verifyCode()` also accepts a recovery code, so a user who lost their phone can
+still do this.
+
+```cfc
+// 1. Prove the current method (or a recovery code).
+if ( !twoFactor.verifyCode( auth.getUser(), rc.currentMethodId, rc.currentCode ) ) {
+    // wrong code: show the form again
+}
+
+// 2. Start the change. Same arguments and results as beginEnrolment().
+var started = twoFactor.beginReplacement(
+    user        = auth.getUser(),
+    methodId    = "sms",          // "email" with an address, or "totp" with no destination
+    destination = rc.phone
+);
+// sms and email: { methodId, destination (masked), sent }
+// totp:          { methodId, secret, otpAuthUri }: show the new QR code
+
+// 3. Confirm with a code sent to the new number, or from the new app.
+if ( twoFactor.confirmReplacement( auth.getUser(), "sms", rc.code ) ) {
+    // done: codes now go to the new number
+}
+```
+
+`confirmReplacement()` returns false for a wrong or expired code. For email and SMS each
+wrong code counts toward the lockout, as at set-up. Calling `beginReplacement()` again
+sends a new code, to the same or a new destination, and cancels the old one. There is no
+cancel call: an unfinished change is never used at login.
+
+When your application lets a user change their account email address, and they use email
+codes, call `beginReplacement()` with the new address too. The module does not follow the
+account's address on its own.
+
+## Ending other sessions
 
 Turning 2FA on does not end the user's other logged-in sessions. Only remember-me tokens
 need deleting (see the `onTwoFactorEnrolled` event below). End other sessions yourself if
@@ -188,12 +231,12 @@ the ones that can happen in normal use and show a friendly message.
 
 | Type | Thrown by | Meaning |
 | --- | --- | --- |
-| `loginTwoFactor.AlreadyEnrolled` | `beginEnrolment` | The method is already on. |
-| `loginTwoFactor.MethodDisabled` | `beginEnrolment`, `regenerateRecoveryCodes` | The method (or recovery codes) is switched off in settings. |
-| `loginTwoFactor.EncryptionKeyProblem` | `beginEnrolment`, `confirmEnrolment`, `reencryptAll` | The encryption key is missing or invalid. Also logged. |
-| `loginTwoFactor.SenderNotReady` | `beginEnrolment` | `"sms"` or `"email"`: the sender is missing or not configured (for example no Twilio credentials). Also logged. |
-| `loginTwoFactor.InvalidDestination` | `beginEnrolment` | `"sms"` or `"email"`: the number or address cannot be used. `message` says why and can be shown to the user. |
-| `loginTwoFactor.NotEnrolled` | `regenerateRecoveryCodes` | The user has not turned 2FA on. |
+| `loginTwoFactor.AlreadyEnrolled` | `beginEnrolment` | The method is already on. Use `beginReplacement()` to change it. |
+| `loginTwoFactor.MethodDisabled` | `beginEnrolment`, `beginReplacement`, `regenerateRecoveryCodes` | The method (or recovery codes) is switched off in settings. |
+| `loginTwoFactor.EncryptionKeyProblem` | `beginEnrolment`, `confirmEnrolment`, `beginReplacement`, `confirmReplacement`, `reencryptAll` | The encryption key is missing or invalid. Also logged. |
+| `loginTwoFactor.SenderNotReady` | `beginEnrolment`, `beginReplacement` | `"sms"` or `"email"`: the sender is missing or not configured (for example no Twilio credentials). Also logged. |
+| `loginTwoFactor.InvalidDestination` | `beginEnrolment`, `beginReplacement` | `"sms"` or `"email"`: the number or address cannot be used. `message` says why and can be shown to the user. |
+| `loginTwoFactor.NotEnrolled` | `regenerateRecoveryCodes`, `beginReplacement` | The user has not turned 2FA on, or (for `beginReplacement`) not this method. |
 | `loginTwoFactor.UnknownMethod` | several | The method id is not one the module offers. |
 | `loginTwoFactor.InvalidUser` | several | The user has no id, or one longer than 100 characters. |
 
@@ -205,6 +248,71 @@ have not enrolled to your Security screen. Only do this while `canEnrol()` is tr
 least one method you offer.
 Otherwise a missing key leaves them on a screen they cannot finish. We advise against forcing it on ordinary
 members.
+
+That check runs after the user is logged in. To set up 2FA during the login instead,
+before the session starts, use required set-up at login.
+
+## Required set-up at login
+
+`cblogin` 4.2.0 can hold a login until a user who must use 2FA has set up a method. You
+draw the set-up page; `cblogin` owns the login state and ends the login. This module
+answers `cblogin`'s question, "must this user set up first?", and supplies a code emailed
+to the account. The code stops a stolen password alone from reaching your set-up page,
+where the thief could add their own authenticator app.
+
+### 1. Write a policy
+
+A component with two methods (see `interfaces/ITwoFactorEnrolmentPolicy.cfc`):
+
+```cfc
+component singleton {
+
+    property name="permissions" inject="PermissionService";
+
+    // True or false only. THROW when you cannot tell, such as when the database is
+    // down. Answering false then would log the user in on the password alone.
+    boolean function mustEnrol( required any user ) {
+        return permissions.userHas( arguments.user, "mustUseTwoFactor" );
+    }
+
+    // The address stored on the account. Never one from a form.
+    string function emailOf( required any user ) {
+        return arguments.user.getEmail();
+    }
+
+}
+```
+
+### 2. Name it in the settings
+
+```cfc
+moduleSettings = {
+    loginTwoFactor : { enrolmentPolicy : "TwoFactorPolicy" },
+    cblogin        : { twoFactor : { provider : "TwoFactorProvider@loginTwoFactor", enrolment : { event : "security.setUp" } } }
+};
+```
+
+`cblogin` calls `requiresEnrolment()` only while `twoFactor.enrolment.event` is set. While
+it is set, an empty `enrolmentPolicy` refuses every login (`loginTwoFactor.NoEnrolmentPolicy`),
+so set both together.
+
+### What happens at login
+
+- A user with a confirmed method logs in as before. They are never sent to set-up.
+- A user the policy names, with no confirmed method, sees one method on the code page:
+  "Email to e•••@example.com", with the id `email-proof`. The code goes to `emailOf()`.
+  After a right code, `cblogin` sends them to your set-up page. Build it with the
+  set-up calls above, then post to `cblogin`'s `/login/two-factor/finish/`.
+- The proof shares the user's send limit and lockout. It stays on the code page while the
+  user is at the send limit or locked, so it cannot be skipped by using those up.
+- A right proof code sets nothing up. It is never an email method, and never a way in for a
+  user who already has a method.
+- When emailed codes are the only set-up you offer (`canEnrol()` is false for `totp` and
+  `sms`), there is no proof code: setting up emailed codes to the account's address is
+  the same proof. Offer set-up to the account's own address then, not a typed one.
+- When the policy throws, or answers anything but true or false, the login is refused.
+
+The proof is sent by the `senders.email` sender with the method id `email-proof`.
 
 ## The `onTwoFactorEnrolled` event
 

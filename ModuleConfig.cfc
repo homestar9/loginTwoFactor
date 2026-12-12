@@ -78,6 +78,10 @@ component {
             // Which methods a user may newly enrol. A method a user already confirmed keeps
             // being asked for at login until it is disabled or the user is reset.
             "methods"                : { "totp" : true, "recovery" : true, "email" : false, "sms" : false },
+            // WireBox name of the host component that says who must set up two-factor at
+            // login (cblogin's required set-up). See interfaces/ITwoFactorEnrolmentPolicy.cfc.
+            // Empty: nobody is required, and no proof code is offered.
+            "enrolmentPolicy"        : "",
             // WireBox names of the components that deliver emailed and texted codes.
             // See interfaces/ITwoFactorSender.cfc to write your own.
             "senders"                : { "email" : "MailSender@loginTwoFactor", "sms" : "TwilioSender@loginTwoFactor" },

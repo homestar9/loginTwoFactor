@@ -9,7 +9,7 @@
     },
     "devDependencies":{
         "testbox":"^7",
-        "cblogin":"^4.0.0"
+        "cblogin":"^4.2.0"
     },
     "installPaths":{
         "coldbox":"coldbox/",

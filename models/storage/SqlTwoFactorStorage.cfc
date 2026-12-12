@@ -7,8 +7,9 @@
  * Create the tables with install/schema/sqlserver.sql. The statements here are tested on
  * Microsoft SQL Server. They use standard SQL, but two of them (registerAttempt and
  * registerSend) rely on every value in an UPDATE's SET list being read BEFORE the row
- * changes, which is the SQL standard and what SQL Server does. MySQL and MariaDB do not: on
- * those, write your own storage.
+ * changes, which is the SQL standard and what SQL Server does. The two replacement swaps
+ * (consumeReplacementCode and confirmReplacementSecret) rely on it too. MySQL and MariaDB do
+ * not: on those, write your own storage.
  *
  * Each named parameter appears once in its statement. Where a value is needed twice it is
  * bound twice under two names (`userId` and `sameUserId`), because engines differ on
@@ -42,7 +43,8 @@ component singleton {
         }
 
         var methodRows = queryExecute(
-            "SELECT methodId, secret, keyLabel, lastStep, confirmedAt, destination FROM #tableName( "Method" )# WHERE userId = :userId",
+            "SELECT methodId, secret, keyLabel, lastStep, confirmedAt, destination, pendingSecret, pendingKeyLabel, pendingDestination
+             FROM #tableName( "Method" )# WHERE userId = :userId",
             { userId : stringParam( arguments.userId ) },
             options( { returntype : "array" } )
         );
@@ -53,7 +55,10 @@ component singleton {
                 "keyLabel"    : isNull( row.keyLabel ) ? "" : row.keyLabel,
                 "lastStep"    : row.lastStep,
                 "confirmedAt" : row.confirmedAt,
-                "destination" : isNull( row.destination ) ? "" : row.destination
+                "destination"        : isNull( row.destination ) ? "" : row.destination,
+                "pendingSecret"      : isNull( row.pendingSecret ) ? "" : row.pendingSecret,
+                "pendingKeyLabel"    : isNull( row.pendingKeyLabel ) ? "" : row.pendingKeyLabel,
+                "pendingDestination" : isNull( row.pendingDestination ) ? "" : row.pendingDestination
             };
         }
 
@@ -387,6 +392,125 @@ component singleton {
                 userId   : stringParam( arguments.userId ),
                 cutoff3  : numberParam( arguments.windowCutoff ),
                 maxSends : numberParam( arguments.maxSends )
+            }
+        ) == 1;
+    }
+
+    /**
+     * savePendingReplacement
+     *
+     * @userId      The user's id.
+     * @methodId    The method.
+     * @secret      The new encrypted secret, or "" (stored as NULL).
+     * @keyLabel    Which encryption key encrypted it, or "" (stored as NULL).
+     * @destination The new address or number, or "" (stored as NULL).
+     */
+    void function savePendingReplacement(
+        required string userId,
+        required string methodId,
+        required string secret,
+        required string keyLabel,
+        required string destination
+    ) {
+        // `confirmedAt > 0`: only a confirmed method can be replaced. The code sent for an
+        // earlier replacement is forgotten, so it cannot confirm this one.
+        queryExecute(
+            "UPDATE #tableName( "Method" )#
+             SET pendingSecret = :secret, pendingKeyLabel = :keyLabel, pendingDestination = :destination,
+                 pendingCodeHash = NULL, pendingCodeExpiresAt = 0
+             WHERE userId = :userId AND methodId = :methodId AND confirmedAt > 0",
+            {
+                secret      : optionalStringParam( arguments.secret ),
+                keyLabel    : optionalStringParam( arguments.keyLabel ),
+                destination : optionalStringParam( arguments.destination ),
+                userId      : stringParam( arguments.userId ),
+                methodId    : stringParam( arguments.methodId )
+            },
+            options()
+        );
+    }
+
+    /**
+     * saveReplacementCode
+     *
+     * @userId    The user's id.
+     * @methodId  The method.
+     * @codeHash  The hash of the code.
+     * @expiresAt When the code stops working.
+     */
+    void function saveReplacementCode( required string userId, required string methodId, required string codeHash, required numeric expiresAt ) {
+        queryExecute(
+            "UPDATE #tableName( "Method" )#
+             SET pendingCodeHash = :codeHash, pendingCodeExpiresAt = :expiresAt
+             WHERE userId = :userId AND methodId = :methodId AND confirmedAt > 0 AND pendingDestination IS NOT NULL",
+            {
+                codeHash  : stringParam( arguments.codeHash ),
+                expiresAt : numberParam( arguments.expiresAt ),
+                userId    : stringParam( arguments.userId ),
+                methodId  : stringParam( arguments.methodId )
+            },
+            options()
+        );
+    }
+
+    /**
+     * consumeReplacementCode
+     *
+     * @userId   The user's id.
+     * @methodId The method.
+     * @codeHash The hash of the submitted code.
+     * @now      The current time.
+     */
+    boolean function consumeReplacementCode(
+        required string userId,
+        required string methodId,
+        required string codeHash,
+        required numeric now
+    ) {
+        // `destination = pendingDestination` reads the value from BEFORE this statement, in
+        // the same row the code was checked against.
+        return change(
+            "UPDATE #tableName( "Method" )#
+             SET destination = pendingDestination, codeHash = NULL, codeExpiresAt = 0,
+                 pendingSecret = NULL, pendingKeyLabel = NULL, pendingDestination = NULL,
+                 pendingCodeHash = NULL, pendingCodeExpiresAt = 0
+             WHERE userId = :userId AND methodId = :methodId AND confirmedAt > 0
+               AND pendingCodeHash = :codeHash AND pendingCodeExpiresAt > :now",
+            {
+                userId   : stringParam( arguments.userId ),
+                methodId : stringParam( arguments.methodId ),
+                codeHash : stringParam( arguments.codeHash ),
+                now      : numberParam( arguments.now )
+            }
+        ) == 1;
+    }
+
+    /**
+     * confirmReplacementSecret
+     *
+     * @userId        The user's id.
+     * @methodId      The method.
+     * @pendingSecret The pending secret that was read.
+     * @step          The step of the code used.
+     */
+    boolean function confirmReplacementSecret(
+        required string userId,
+        required string methodId,
+        required string pendingSecret,
+        required numeric step
+    ) {
+        return change(
+            "UPDATE #tableName( "Method" )#
+             SET secret = pendingSecret, keyLabel = pendingKeyLabel, lastStep = :step,
+                 pendingSecret = NULL, pendingKeyLabel = NULL, pendingDestination = NULL,
+                 pendingCodeHash = NULL, pendingCodeExpiresAt = 0
+             WHERE userId = :userId AND methodId = :methodId AND confirmedAt > 0
+               AND pendingSecret = :pendingSecret",
+            {
+                step          : numberParam( arguments.step ),
+                userId        : stringParam( arguments.userId ),
+                methodId      : stringParam( arguments.methodId ),
+                pendingSecret : stringParam( arguments.pendingSecret )
             }
         ) == 1;
     }

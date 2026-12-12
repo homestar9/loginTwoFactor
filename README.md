@@ -27,6 +27,7 @@ application shows the set-up screen in its own style, and the module does the re
 - Creates recovery codes and stores only their hashes.
 - Locks a user for 15 minutes after 5 wrong codes, across all of their methods.
 - Encrypts each authenticator secret before it is stored.
+- Lets a user change their number, address or authenticator app without turning 2FA off.
 - Lets you change the encryption key later without anyone setting up their app again.
 
 ## What your application provides
@@ -103,6 +104,10 @@ Nobody has 2FA until they turn it on. Add a "Security" screen to your applicatio
 account area that calls the module's service. The guide
 [Building the set-up screen](docs/enrolment-screens.md) walks through it with code you can
 copy.
+
+To make some users set up 2FA during the login, before they are logged in, see
+[Required set-up at login](docs/enrolment-screens.md#required-set-up-at-login). It needs
+`cblogin` 4.2.0 and the `enrolmentPolicy` setting.
 
 ### 5. Delete remember-me cookies when a user turns 2FA on
 

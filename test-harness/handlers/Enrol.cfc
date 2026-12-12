@@ -28,7 +28,7 @@ component {
         prc.flash   = flash.get( "enrol", {} );
         // The unfinished set-up lives in the session, never in a form field or URL.
         prc.started = {};
-        if ( session.keyExists( "enrolStarted" ) && prc.status.methods[ session.enrolStarted.methodId ].pending ) {
+        if ( session.keyExists( "enrolStarted" ) && isStillWaiting( session.enrolStarted, prc.status ) ) {
             prc.started = session.enrolStarted;
         }
         prc.outbox = outbox();
@@ -37,7 +37,9 @@ component {
 
     /**
      * begin
-     * Starts set-up and keeps what the set-up page needs in the session.
+     * Starts set-up, or a change of a method that is already on (`replace=true`), and keeps
+     * what the set-up page needs in the session. A real Security screen would first ask
+     * for a code from the current method before a change; the harness skips that.
      *
      * @event The request context.
      * @rc    The request collection.
@@ -45,19 +47,29 @@ component {
      */
     function begin( event, rc, prc ) {
         var methodId = event.getValue( "methodId", "totp" );
+        var replace  = event.getValue( "replace", false ) == true;
         var started  = {};
 
         try {
             if ( methodId == "totp" ) {
-                started              = twoFactor.beginEnrolment( harnessUser(), "totp" );
-                session.enrolStarted = { "methodId" : "totp", "secret" : started.secret, "otpAuthUri" : started.otpAuthUri };
+                started = replace
+                    ? twoFactor.beginReplacement( harnessUser(), "totp" )
+                    : twoFactor.beginEnrolment( harnessUser(), "totp" );
+                session.enrolStarted = { "methodId" : "totp", "replace" : replace, "secret" : started.secret, "otpAuthUri" : started.otpAuthUri };
+            } else if ( replace ) {
+                started = twoFactor.beginReplacement(
+                    user        = harnessUser(),
+                    methodId    = methodId,
+                    destination = event.getValue( "destination", "" )
+                );
+                session.enrolStarted = { "methodId" : methodId, "replace" : true, "destination" : started.destination, "sent" : started.sent };
             } else {
                 started = twoFactor.beginEnrolment(
                     user        = harnessUser(),
                     methodId    = methodId,
                     destination = event.getValue( "destination", "" )
                 );
-                session.enrolStarted = { "methodId" : methodId, "destination" : started.destination, "sent" : started.sent };
+                session.enrolStarted = { "methodId" : methodId, "replace" : false, "destination" : started.destination, "sent" : started.sent };
             }
         } catch ( any e ) {
             if ( e.type != "loginTwoFactor.InvalidDestination" ) {
@@ -79,7 +91,19 @@ component {
      */
     function confirm( event, rc, prc ) {
         var methodId = session.keyExists( "enrolStarted" ) ? session.enrolStarted.methodId : "totp";
-        var result   = twoFactor.confirmEnrolment( harnessUser(), methodId, event.getValue( "code", "" ) );
+
+        if ( session.keyExists( "enrolStarted" ) && session.enrolStarted.keyExists( "replace" ) && session.enrolStarted.replace ) {
+            if ( twoFactor.confirmReplacement( harnessUser(), methodId, event.getValue( "code", "" ) ) ) {
+                structDelete( session, "enrolStarted" );
+                flash.put( "enrol", { "replaced" : methodId } );
+            } else {
+                flash.put( "enrol", { "error" : "That code was not accepted. Check it and try again." } );
+            }
+            relocate( "enrol" );
+            return;
+        }
+
+        var result = twoFactor.confirmEnrolment( harnessUser(), methodId, event.getValue( "code", "" ) );
         if ( result.confirmed ) {
             structDelete( session, "enrolStarted" );
             flash.put( "enrol", { "recoveryCodes" : result.recoveryCodes } );
@@ -101,6 +125,19 @@ component {
         twoFactor.resetUser( harnessUser() );
         structDelete( session, "enrolStarted" );
         relocate( "enrol" );
+    }
+
+    /**
+     * isStillWaiting
+     * True while what the session remembers still waits for a code: a set-up that is
+     * pending, or a change that is replacing.
+     *
+     * @started What begin() kept in the session.
+     * @status  The user's getStatus().
+     */
+    private boolean function isStillWaiting( required struct started, required struct status ) {
+        var method = arguments.status.methods[ arguments.started.methodId ];
+        return arguments.started.keyExists( "replace" ) && arguments.started.replace ? method.replacing : method.pending;
     }
 
     /**

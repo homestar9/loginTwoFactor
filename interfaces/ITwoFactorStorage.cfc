@@ -24,19 +24,25 @@
  *    The module supplies `now`; a storage never reads the clock.
  *  - `userId` is a string of at most 100 characters and is never empty.
  *
- * ONE RULE A STORAGE MUST KEEP. The seven methods that return a boolean (confirmMethod,
- * registerAttempt, advanceStep, consumeRecoveryCode, updateSecret, consumeCode, registerSend)
- * answer "did I make this change?". Each must test its condition and make its change as ONE atomic step, for example
+ * ONE RULE A STORAGE MUST KEEP. The nine methods that return a boolean (confirmMethod,
+ * registerAttempt, advanceStep, consumeRecoveryCode, updateSecret, consumeCode, registerSend,
+ * consumeReplacementCode, confirmReplacementSecret) answer "did I make this change?". Each must test its condition and make its change as ONE atomic step, for example
  * a single `UPDATE ... WHERE <condition>` whose affected-row count is the answer. Do not
  * load the record, check it in code and save it back: two requests arriving together would
  * both pass the check. That would let a code be used twice, or let a burst of guesses get
  * past the lockout. With an ORM or query builder, use its "update where" call and read the
  * number of rows it changed.
  *
- * UPGRADING FROM 0.x. Version 1.0.0 added emailed and texted codes. A storage written for 0.x
- * keeps working for authenticator apps and recovery codes. Before switching on `methods.email`
- * or `methods.sms`, add saveCode(), consumeCode() and registerSend(), the `destination`
- * argument of savePendingMethod() and the changed deleteUser(), and pass the compliance test.
+ * UPGRADING FROM 0.2 OR EARLIER. Version 0.3.0 added emailed and texted codes. A storage
+ * written for 0.2 keeps working for authenticator apps and recovery codes. Before switching
+ * on `methods.email` or `methods.sms`, add saveCode(), consumeCode() and registerSend(), the
+ * `destination` argument of savePendingMethod() and the changed deleteUser(), and pass the
+ * compliance test.
+ *
+ * UPGRADING FROM 0.3. Replacing a confirmed method (TwoFactorService.beginReplacement())
+ * added savePendingReplacement(), saveReplacementCode(), consumeReplacementCode() and
+ * confirmReplacementSecret(), and three fields in getUser(). A storage written for 0.3 keeps
+ * working for everything else; add them before offering replacement.
  */
 interface {
 
@@ -48,7 +54,10 @@ interface {
      * {
      *     failedCount            : wrong codes since the last correct one,
      *     lockedUntil            : the user is locked until this time (0 = not locked),
-     *     methods                : { "<methodId>" : { secret, keyLabel, lastStep, confirmedAt, destination } },
+     *     methods                : { "<methodId>" : {
+ *         secret, keyLabel, lastStep, confirmedAt, destination,
+ *         pendingSecret, pendingKeyLabel, pendingDestination
+ *     } },
      *     recoveryCodesRemaining : how many unused recovery codes the user has
      * }
      *
@@ -56,6 +65,10 @@ interface {
      * `keyLabel` are "" for a method without a secret (email, SMS), and `destination` is ""
      * for a method that sends nothing (an authenticator app). Never return the code hash or
      * its expiry: nothing outside consumeCode() needs them.
+     *
+     * The three `pending...` fields hold a replacement started with savePendingReplacement()
+     * and not yet confirmed, each "" when there is none. Never return the replacement code's
+     * hash or expiry either.
      *
      * After deleteUser() a user may still have a record, with no methods.
      *
@@ -249,6 +262,85 @@ interface {
      * @userId The user's id.
      */
     void function deleteUser( required string userId );
+
+    /**
+     * savePendingReplacement
+     *
+     * Stores a new secret or destination beside a CONFIRMED method, to be swapped in once a
+     * code proves it. Replaces an earlier unfinished replacement and clears any code sent
+     * for it. Leaves the confirmed secret, destination, login code and step untouched, so the
+     * method keeps working at login. Does nothing when the method is missing or pending.
+     *
+     * @userId      The user's id.
+     * @methodId    The method.
+     * @secret      The new encrypted secret, or "" for a method without one.
+     * @keyLabel    Which encryption key encrypted it, or "".
+     * @destination The new email address or phone number, or "".
+     */
+    void function savePendingReplacement(
+        required string userId,
+        required string methodId,
+        required string secret,
+        required string keyLabel,
+        required string destination
+    );
+
+    /**
+     * saveReplacementCode
+     *
+     * Stores the hash of a code just sent to a replacement's new destination, with its
+     * expiry. Replaces any replacement code sent before. Kept apart from the login code of
+     * saveCode(): a code sent to the new destination must never log in on the old one. Does
+     * nothing when the method is not confirmed or has no pending destination.
+     *
+     * @userId    The user's id.
+     * @methodId  The method.
+     * @codeHash  The SHA-256 hash of the code.
+     * @expiresAt When the code stops working.
+     */
+    void function saveReplacementCode( required string userId, required string methodId, required string codeHash, required numeric expiresAt );
+
+    /**
+     * consumeReplacementCode
+     *
+     * Finishes a replacement of a sent method. Returns true only when this call did it: the
+     * method is confirmed, the hash matches the code stored by saveReplacementCode(), and the
+     * code has not expired. In the same atomic step it moves the pending destination into
+     * `destination`, clears the login code and clears every pending field. The destination
+     * swapped in is therefore always the one the code was sent to. Atomic (see the rule above).
+     *
+     * @userId   The user's id.
+     * @methodId The method.
+     * @codeHash The SHA-256 hash of the submitted code.
+     * @now      The current time.
+     */
+    boolean function consumeReplacementCode(
+        required string userId,
+        required string methodId,
+        required string codeHash,
+        required numeric now
+    );
+
+    /**
+     * confirmReplacementSecret
+     *
+     * Finishes a replacement of an authenticator. Returns true only when this call did it:
+     * the method is confirmed and its pending secret is still `pendingSecret`, the value the
+     * module decrypted and checked the code against. In the same atomic step it moves the
+     * pending secret and key label into `secret` and `keyLabel`, sets `lastStep` to `step` and
+     * clears every pending field. Atomic (see the rule above).
+     *
+     * @userId        The user's id.
+     * @methodId      The method.
+     * @pendingSecret The pending secret that was read.
+     * @step          The 30-second step of the code used, so it cannot log in afterwards.
+     */
+    boolean function confirmReplacementSecret(
+        required string userId,
+        required string methodId,
+        required string pendingSecret,
+        required numeric step
+    );
 
     /**
      * countSecretsByKey

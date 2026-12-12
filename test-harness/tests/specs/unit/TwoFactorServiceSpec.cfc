@@ -18,7 +18,7 @@ component extends="tests.resources.BaseSpec" {
      * whether or not the storage is rolled back.
      */
     private void function forgetHarnessUsers() {
-        var ids = [ "1", "3", "0b6d7c1e-52f4-4a57-9d0e-6f1d2c3b4a59" ];
+        var ids = [ "1", "3", "4", "0b6d7c1e-52f4-4a57-9d0e-6f1d2c3b4a59" ];
         for ( var id in ids ) {
             storage.deleteUser( id );
         }
@@ -858,6 +858,331 @@ component extends="tests.resources.BaseSpec" {
 
                     clock.now += 300;
                     expect( service.sendCode( user, "sms" ) ).toBeTrue();
+                } );
+
+            } );
+
+            describe( "replacing a confirmed method", function() {
+
+                beforeEach( function() {
+                    sender = enableSentMethods( service );
+                } );
+
+                it( "moves a text method to a new number, and the old number works until then", function() {
+                    enrolSent( service, user, clock );
+                    sender.reset();
+
+                    var started = service.beginReplacement( user = user, methodId = "sms", destination = "+44 7700 900123" );
+                    var newCode = sender.lastCode();
+                    var status  = service.getStatus( user );
+
+                    expect( started.sent ).toBeTrue();
+                    expect( started.destination ).toBe( "#repeatString( chr( 8226 ), 4 )# 23" );
+                    expect( sender.sends[ 1 ].destination ).toBe( "+447700900123" );
+                    expect( status.methods.sms.replacing ).toBeTrue();
+                    expect( status.methods.sms.pendingDestination ).toBe( "#repeatString( chr( 8226 ), 4 )# 23" );
+                    expect( status.methods.sms.destination ).toBe( "#repeatString( chr( 8226 ), 4 )# 42" );
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "sms", "recovery" ] );
+
+                    expect( service.sendCode( user, "sms" ) ).toBeTrue();
+                    expect( sender.sends[ sender.sends.len() ].destination ).toBe( "+14155550142", "The old number gets login codes until the swap." );
+                    expect( service.verifyCode( user, "sms", sender.lastCode() ) ).toBeTrue();
+
+                    expect( service.confirmReplacement( user, "sms", newCode ) ).toBeTrue();
+
+                    status = service.getStatus( user );
+                    expect( status.methods.sms.replacing ).toBeFalse();
+                    expect( status.methods.sms.pendingDestination ).toBe( "" );
+                    expect( status.methods.sms.destination ).toBe( "#repeatString( chr( 8226 ), 4 )# 23" );
+                    expect( status.recoveryCodesRemaining ).toBe( 10 );
+
+                    expect( service.sendCode( user, "sms" ) ).toBeTrue();
+                    expect( sender.sends[ sender.sends.len() ].destination ).toBe( "+447700900123" );
+                    expect( service.verifyCode( user, "sms", sender.lastCode() ) ).toBeTrue();
+                } );
+
+                it( "moves an email method to a new address", function() {
+                    enrolSent( service, user, clock, "email", "old@example.com" );
+                    sender.reset();
+
+                    service.beginReplacement( user = user, methodId = "email", destination = "New@Example.com" );
+
+                    expect( sender.sends[ 1 ].destination ).toBe( "new@example.com" );
+                    expect( service.confirmReplacement( user, "email", sender.lastCode() ) ).toBeTrue();
+                    expect( service.getStatus( user ).methods.email.destination ).toBe( "n#repeatString( chr( 8226 ), 3 )#@example.com" );
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "email", "recovery" ] );
+                } );
+
+                it( "never lets a replacement code log in, or a login code confirm a replacement", function() {
+                    enrolSent( service, user, clock );
+                    service.beginReplacement( user = user, methodId = "sms", destination = "+447700900123" );
+                    var replacementCode = sender.lastCode();
+                    service.sendCode( user, "sms" );
+                    var loginCode = sender.lastCode();
+
+                    if ( replacementCode != loginCode ) {
+                        expect( service.verifyCode( user, "sms", replacementCode ) ).toBeFalse( "A code sent to the new number must not log in on the old one." );
+                        expect( service.confirmReplacement( user, "sms", loginCode ) ).toBeFalse( "A code sent to the old number must not prove the new one." );
+                    }
+                    expect( service.confirmReplacement( user, "sms", replacementCode ) ).toBeTrue();
+                    expect( service.verifyCode( user, "sms", loginCode ) ).toBeFalse( "The old number's code stops working at the swap." );
+                } );
+
+                it( "refuses an expired code, and a code sent for an earlier attempt", function() {
+                    enrolSent( service, user, clock );
+                    service.beginReplacement( user = user, methodId = "sms", destination = "+447700900123" );
+                    var first = sender.lastCode();
+                    service.beginReplacement( user = user, methodId = "sms", destination = "+447700900456" );
+                    var second = sender.lastCode();
+
+                    if ( first != second ) {
+                        expect( service.confirmReplacement( user, "sms", first ) ).toBeFalse();
+                    }
+
+                    clock.now += 600;
+
+                    expect( service.confirmReplacement( user, "sms", second ) ).toBeFalse();
+                    expect( service.getStatus( user ).methods.sms.destination ).toBe( "#repeatString( chr( 8226 ), 4 )# 42" );
+                } );
+
+                it( "counts wrong codes toward the lockout", function() {
+                    enrolSent( service, user, clock );
+                    service.beginReplacement( user = user, methodId = "sms", destination = "+447700900123" );
+                    var right = sender.lastCode();
+                    var wrong = right == "000000" ? "111111" : "000000";
+
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.confirmReplacement( user, "sms", wrong );
+                    }
+
+                    expect( service.confirmReplacement( user, "sms", right ) ).toBeFalse( "Without this, a 6-digit code could be guessed for as long as it lives." );
+                    expect( service.getStatus( user ).locked ).toBeTrue();
+                    expect( service.getStatus( user ).methods.sms.destination ).toBe( "#repeatString( chr( 8226 ), 4 )# 42" );
+                } );
+
+                it( "counts its send toward the send limit", function() {
+                    enrolSent( service, user, clock );
+                    sender.reset();
+
+                    expect( service.beginReplacement( user = user, methodId = "sms", destination = "+447700900123" ).sent ).toBeTrue();
+                    for ( var i = 1; i <= 4; i++ ) {
+                        expect( service.sendCode( user, "sms" ) ).toBeTrue( "send #i + 1#" );
+                    }
+
+                    expect( service.beginReplacement( user = user, methodId = "sms", destination = "+447700900123" ).sent ).toBeFalse();
+                    expect( sender.sends.len() ).toBe( 5 );
+                } );
+
+                it( "moves an authenticator to a new app, and the old app works until then", function() {
+                    var enrolled = enrol( service, user, clock );
+                    var started  = service.beginReplacement( user, "totp" );
+
+                    expect( started.secret ).notToBe( enrolled.secret );
+                    expect( started.otpAuthUri ).toInclude( "secret=#started.secret#" );
+                    expect( service.getStatus( user ).methods.totp.replacing ).toBeTrue();
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue( "The old app works until the swap." );
+
+                    expect( service.confirmReplacement( user, "totp", wrongCodeAt( started.secret, clock.now ) ) ).toBeFalse();
+                    expect( service.confirmReplacement( user, "totp", codeAt( started.secret, clock.now ) ) ).toBeTrue();
+                    expect( service.verifyCode( user, "totp", codeAt( started.secret, clock.now ) ) ).toBeFalse( "The code that confirmed the new app must not also log in." );
+
+                    clock.now += 30;
+
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeFalse( "The old app stops working at the swap." );
+                    expect( service.verifyCode( user, "totp", codeAt( started.secret, clock.now ) ) ).toBeTrue();
+                    expect( service.getStatus( user ).methods.totp.replacing ).toBeFalse();
+                    expect( service.getStatus( user ).recoveryCodesRemaining ).toBe( 10 );
+                } );
+
+                it( "refuses a method that is not on for the user", function() {
+                    expect( function() {
+                        service.beginReplacement( user = user, methodId = "sms", destination = "+447700900123" );
+                    } ).toThrow( "loginTwoFactor.NotEnrolled" );
+
+                    service.beginEnrolment( user = user, methodId = "sms", destination = "+14155550142" );
+
+                    // A pending method is changed with beginEnrolment(), not replaced.
+                    expect( function() {
+                        service.beginReplacement( user = user, methodId = "sms", destination = "+447700900123" );
+                    } ).toThrow( "loginTwoFactor.NotEnrolled" );
+                    expect( function() {
+                        service.beginReplacement( user, "recovery" );
+                    } ).toThrow( "loginTwoFactor.UnknownMethod" );
+                } );
+
+                it( "refuses a method switched off in settings, or a number it cannot use, and changes nothing", function() {
+                    enrolSent( service, user, clock );
+                    sender.reset();
+
+                    service.getSettings().methods.sms = false;
+                    expect( function() {
+                        service.beginReplacement( user = user, methodId = "sms", destination = "+447700900123" );
+                    } ).toThrow( "loginTwoFactor.MethodDisabled" );
+
+                    service.getSettings().methods.sms = true;
+                    expect( function() {
+                        service.beginReplacement( user = user, methodId = "sms", destination = "555-0142" );
+                    } ).toThrow( "loginTwoFactor.InvalidDestination" );
+
+                    expect( service.getStatus( user ).methods.sms.replacing ).toBeFalse();
+                    expect( sender.sends ).toBeEmpty();
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "sms", "recovery" ] );
+                } );
+
+                it( "returns false, without counting an attempt, when nothing is waiting", function() {
+                    enrolSent( service, user, clock );
+
+                    expect( service.confirmReplacement( user, "sms", "123456" ) ).toBeFalse();
+                    expect( service.confirmReplacement( user, "email", "123456" ) ).toBeFalse();
+                    expect( service.confirmReplacement( user, "totp", "123456" ) ).toBeFalse();
+                    expect( storage.getUser( "3" ).failedCount ).toBe( 0 );
+                } );
+
+            } );
+
+            describe( "required set-up at login", function() {
+
+                beforeEach( function() {
+                    sender = enableSentMethods( service );
+                    service.getSettings().enrolmentPolicy = "TestEnrolmentPolicy";
+                    policy = getInstance( "TestEnrolmentPolicy" ).reset();
+                    policy.mustEnrolUsernames = [ "enrol@domain.com", "twofactor@domain.com" ];
+                    newcomer = harnessUser( "enrol@domain.com" );
+                } );
+
+                afterEach( function() {
+                    getInstance( "TestEnrolmentPolicy" ).reset();
+                } );
+
+                it( "requires set-up only from a user the policy names who has no confirmed method", function() {
+                    expect( service.requiresEnrolment( newcomer ) ).toBeTrue();
+                    expect( service.requiresEnrolment( harnessUser( "admin@domain.com" ) ) ).toBeFalse();
+
+                    enrolSent( service, newcomer, clock, "sms", "+14155550142" );
+                    expect( service.requiresEnrolment( newcomer ) ).toBeFalse( "An enrolled user sent to set-up again can never log in." );
+                } );
+
+                it( "throws, never answers false, when the answer cannot be trusted", function() {
+                    policy.failing = true;
+                    expect( function() {
+                        service.requiresEnrolment( newcomer );
+                    } ).toThrow( "harness.StorageDown" );
+
+                    policy.failing = false;
+                    policy.answer  = "yes";
+                    expect( function() {
+                        service.requiresEnrolment( newcomer );
+                    } ).toThrow( "loginTwoFactor.EnrolmentPolicyProblem" );
+
+                    policy.answer = "";
+                    service.getSettings().enrolmentPolicy = "";
+                    expect( function() {
+                        service.requiresEnrolment( newcomer );
+                    } ).toThrow( "loginTwoFactor.NoEnrolmentPolicy" );
+
+                    service.getSettings().enrolmentPolicy = "TestEnrolmentPolicy";
+                    var broken = createStub();
+                    broken.$( "getUser" ).$throws( type = "harness.StorageDown", message = "The storage is down." );
+                    service.setStorage( broken );
+                    expect( function() {
+                        service.requiresEnrolment( newcomer );
+                    } ).toThrow( "harness.StorageDown" );
+                } );
+
+                it( "offers the proof method, with the account's address masked", function() {
+                    var proof = service.getProofMethod( newcomer );
+
+                    expect( proof.id ).toBe( "email-proof" );
+                    expect( proof.destination ).toBe( getInstance( "SentCodes@loginTwoFactor" ).mask( "email", "enrol@domain.com" ) );
+                } );
+
+                it( "offers no proof method without a policy, to an enrolled user, or on an email-only site", function() {
+                    expect( service.getProofMethod( harnessUser( "admin@domain.com" ) ) ).toBeEmpty();
+
+                    service.getSettings().enrolmentPolicy = "";
+                    policy.failing = true;
+                    expect( service.getProofMethod( newcomer ) ).toBeEmpty( "Without a policy nothing is asked, so a login without required set-up is unchanged." );
+                    service.getSettings().enrolmentPolicy = "TestEnrolmentPolicy";
+                    policy.failing = false;
+
+                    service.getSettings().methods.totp = false;
+                    service.getSettings().methods.sms  = false;
+                    expect( service.getProofMethod( newcomer ) ).toBeEmpty( "Setting up emailed codes is the same proof." );
+                    service.getSettings().methods.totp = true;
+
+                    enrol( service, newcomer, clock );
+                    expect( service.getProofMethod( newcomer ) ).toBeEmpty();
+                } );
+
+                it( "emails a proof code to the account's own address, which works once", function() {
+                    expect( service.sendCode( newcomer, "email-proof" ) ).toBeTrue();
+                    expect( sender.sends[ sender.sends.len() ].destination ).toBe( "enrol@domain.com" );
+                    expect( sender.sends[ sender.sends.len() ].methodId ).toBe( "email-proof" );
+
+                    var code = sender.lastCode();
+                    expect( service.verifyCode( newcomer, "email-proof", code ) ).toBeTrue();
+                    expect( service.verifyCode( newcomer, "email-proof", code ) ).toBeFalse( "A proof code works once." );
+                } );
+
+                it( "never counts a passed proof as a method", function() {
+                    service.sendCode( newcomer, "email-proof" );
+                    var code = sender.lastCode();
+
+                    expect( service.verifyCode( newcomer, "email", code ) ).toBeFalse( "A proof code must not log in as an email method." );
+                    expect( service.verifyCode( newcomer, "email-proof", code ) ).toBeTrue();
+
+                    expect( service.requiresEnrolment( newcomer ) ).toBeTrue();
+                    expect( service.getStatus( newcomer ).enabled ).toBeFalse();
+                    expect( service.getActiveMethodIds( newcomer ) ).toBeEmpty();
+                    expect( function() {
+                        service.confirmEnrolment( newcomer, "email-proof", code );
+                    } ).toThrow( "loginTwoFactor.UnknownMethod" );
+                } );
+
+                it( "keeps offering the proof while the user is at the send limit or locked out", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        expect( service.sendCode( newcomer, "email-proof" ) ).toBeTrue( "send #i#" );
+                    }
+                    expect( service.sendCode( newcomer, "email-proof" ) ).toBeFalse( "The proof shares the user's send limit." );
+                    expect( service.getProofMethod( newcomer ) ).notToBeEmpty( "An empty list would skip the proof." );
+
+                    var code  = sender.lastCode();
+                    var wrong = code == "000000" ? "111111" : "000000";
+                    for ( var i = 1; i <= 5; i++ ) {
+                        expect( service.verifyCode( newcomer, "email-proof", wrong ) ).toBeFalse();
+                    }
+                    expect( service.verifyCode( newcomer, "email-proof", code ) ).toBeFalse( "Each try is counted before the check, so a locked user's right code is refused." );
+                    expect( service.getProofMethod( newcomer ) ).notToBeEmpty();
+                    expect( service.sendCode( newcomer, "email-proof" ) ).toBeFalse();
+                } );
+
+                it( "keeps the last proof code working when a send is refused at the limit", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.sendCode( newcomer, "email-proof" );
+                    }
+                    var code = sender.lastCode();
+
+                    expect( service.sendCode( newcomer, "email-proof" ) ).toBeFalse();
+                    expect( service.verifyCode( newcomer, "email-proof", code ) ).toBeTrue( "A refused send must not wipe the code the user already has." );
+                } );
+
+                it( "is never a way in for a user with a confirmed method", function() {
+                    var enrolled = harnessUser();
+                    enrolSent( service, enrolled, clock, "sms", "+14155550142" );
+                    sender.reset();
+
+                    expect( service.sendCode( enrolled, "email-proof" ) ).toBeFalse();
+                    expect( sender.sends ).toBeEmpty();
+                    expect( service.verifyCode( enrolled, "email-proof", "123456" ) ).toBeFalse();
+                    expect( storage.getUser( "3" ).failedCount ).toBe( 0 );
+                } );
+
+                it( "sends nothing when the account has no usable address", function() {
+                    policy.address = "not an address";
+
+                    expect( service.sendCode( newcomer, "email-proof" ) ).toBeFalse();
+                    expect( sender.sends ).toBeEmpty();
+                    expect( service.getProofMethod( newcomer ).destination ).toBe( "" );
                 } );
 
             } );

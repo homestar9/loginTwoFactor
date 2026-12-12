@@ -3,6 +3,7 @@
  *
  * admin@domain.com never enrols in two-factor. twofactor@domain.com is the user the specs
  * enrol. uuid@domain.com has a string id, to prove ids are not assumed to be numbers.
+ * enrol@domain.com is the user specs require to set up two-factor at login.
  */
 component singleton {
 
@@ -13,7 +14,8 @@ component singleton {
         var rows = [
             { id : 1, emailAddress : "admin@domain.com", password : "adminPassword" },
             { id : 3, emailAddress : "twofactor@domain.com", password : "twoFactorPassword" },
-            { id : "0b6d7c1e-52f4-4a57-9d0e-6f1d2c3b4a59", emailAddress : "uuid@domain.com", password : "uuidPassword" }
+            { id : "0b6d7c1e-52f4-4a57-9d0e-6f1d2c3b4a59", emailAddress : "uuid@domain.com", password : "uuidPassword" },
+            { id : 4, emailAddress : "enrol@domain.com", password : "enrolPassword" }
         ];
         variables.users = [];
         for ( var row in rows ) {
