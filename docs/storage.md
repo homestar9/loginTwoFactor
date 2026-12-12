@@ -47,7 +47,7 @@ Things to know:
 
 ## Writing your own storage
 
-Write a component with the twenty methods in `ITwoFactorStorage.cfc`, map it in WireBox,
+Write a component with the twenty-one methods in `ITwoFactorStorage.cfc`, map it in WireBox,
 and name it in the `storage` setting. The interface file documents each method.
 `MemoryTwoFactorStorage.cfc` is the shortest complete example and
 `SqlTwoFactorStorage.cfc` is the one to copy for a database.
@@ -104,3 +104,13 @@ It keeps working for everything except replacing a confirmed method. Before you 
 
 Keep the replacement code apart from the login code: a code sent to a new number must never
 log in on the old one. Then run the compliance test again.
+
+### Upgrading a storage written for 0.4
+
+It keeps working for everything except cancelling a replacement. Before you call
+`cancelReplacement()`, add `clearPendingReplacement( userId, methodId )`. It empties the
+five pending fields of one method (secret, key label, destination, code and the code's
+expiry) and leaves everything else alone, so the confirmed method keeps working at login.
+It does nothing when nothing is pending or the method is missing. It is not one of the
+nine "did I make this change?" methods: it returns nothing, and a plain `UPDATE` is
+enough. Then run the compliance test again.

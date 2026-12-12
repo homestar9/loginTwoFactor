@@ -107,7 +107,8 @@ copy.
 
 To make some users set up 2FA during the login, before they are logged in, see
 [Required set-up at login](docs/enrolment-screens.md#required-set-up-at-login). It needs
-`cblogin` 4.2.0 and the `enrolmentPolicy` setting.
+`cblogin` 4.2.0 and the `enrolmentPolicy` setting. From `cblogin` 4.3 (`twoFactor.enrolment.enabled`),
+`cblogin` draws that set-up page itself, so you write none.
 
 ### 5. Delete remember-me cookies when a user turns 2FA on
 

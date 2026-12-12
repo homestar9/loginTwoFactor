@@ -25,6 +25,26 @@ Keep this comment above [Unreleased]. Release commands use the notes below
 
 ## [Unreleased]
 
+### Upgrading from 0.4
+
+A storage of your own keeps working. Before calling `cancelReplacement()`, add the new
+storage method `clearPendingReplacement()` (see `docs/storage.md`).
+
+### Added
+
+- The provider has the three methods of `cblogin` 4.3's `ITwoFactorEnrolmentSteps`, so
+  `cblogin` can draw the set-up page for required set-up at login itself
+  (`twoFactor.enrolment.enabled`). Your own set-up page becomes optional.
+  `getEnrolmentMethods()` lists what the user may set up, the authenticator app first and
+  recommended. `startEnrolment()` returns the QR code or sends a code; an emailed code goes
+  only to the account's own address from the policy's `emailOf()`. `confirmEnrolment()`
+  returns the recovery codes for the user's first method and a reason when a code is
+  refused. See "The set-up steps" in `docs/enrolment-screens.md`.
+- `TwoFactorService.cancelReplacement()` abandons a change started with
+  `beginReplacement()`. The current method keeps working.
+- `TwoFactorService.getSetUpMethodIds()`, `getAccountAddress()` and `isLocked()`.
+- Storage method `clearPendingReplacement()`, with specs in the storage compliance test.
+
 ## [0.4.0] - 2026-12-11
 
 ### Upgrading from 0.3
