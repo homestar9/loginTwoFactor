@@ -1038,6 +1038,49 @@ component extends="tests.resources.BaseSpec" {
                     expect( storage.getUser( "3" ).failedCount ).toBe( 0 );
                 } );
 
+                it( "cancelReplacement() abandons a new number, and the old number's code still logs in", function() {
+                    enrolSent( service, user, clock );
+                    service.beginReplacement( user = user, methodId = "sms", destination = "+447700900123" );
+                    var replacementCode = sender.lastCode();
+                    service.sendCode( user, "sms" );
+                    var loginCode = sender.lastCode();
+
+                    service.cancelReplacement( user, "sms" );
+
+                    var status = service.getStatus( user );
+                    expect( status.methods.sms.replacing ).toBeFalse();
+                    expect( status.methods.sms.pendingDestination ).toBe( "" );
+                    expect( status.methods.sms.destination ).toBe( "#repeatString( chr( 8226 ), 4 )# 42" );
+                    expect( service.confirmReplacement( user, "sms", replacementCode ) ).toBeFalse( "A cancelled change must not be confirmed." );
+                    expect( service.verifyCode( user, "sms", loginCode ) ).toBeTrue( "The old number's code must still log in." );
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "sms", "recovery" ] );
+                } );
+
+                it( "cancelReplacement() abandons a new authenticator, and the old app still logs in", function() {
+                    var enrolled = enrol( service, user, clock );
+                    var started  = service.beginReplacement( user, "totp" );
+
+                    service.cancelReplacement( user, "totp" );
+
+                    expect( service.getStatus( user ).methods.totp.replacing ).toBeFalse();
+                    expect( service.confirmReplacement( user, "totp", codeAt( started.secret, clock.now ) ) ).toBeFalse();
+                    expect( service.verifyCode( user, "totp", codeAt( enrolled.secret, clock.now ) ) ).toBeTrue();
+                } );
+
+                it( "cancelReplacement() does nothing when nothing is waiting, and refuses an unknown method", function() {
+                    service.cancelReplacement( user, "sms" );
+                    expect( storage.getUser( "3" ) ).toBeEmpty();
+
+                    enrolSent( service, user, clock );
+                    service.cancelReplacement( user, "sms" );
+                    service.cancelReplacement( user, "email" );
+
+                    expect( service.getActiveMethodIds( user ) ).toBe( [ "sms", "recovery" ] );
+                    expect( function() {
+                        service.cancelReplacement( user, "recovery" );
+                    } ).toThrow( "loginTwoFactor.UnknownMethod" );
+                } );
+
             } );
 
             describe( "required set-up at login", function() {
