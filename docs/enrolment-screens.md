@@ -249,6 +249,71 @@ least one method you offer.
 Otherwise a missing key leaves them on a screen they cannot finish. We advise against forcing it on ordinary
 members.
 
+That check runs after the user is logged in. To set up 2FA during the login instead,
+before the session starts, use required set-up at login.
+
+## Required set-up at login
+
+`cblogin` 4.2.0 can hold a login until a user who must use 2FA has set up a method. You
+draw the set-up page; `cblogin` owns the login state and ends the login. This module
+answers `cblogin`'s question, "must this user set up first?", and supplies a code emailed
+to the account. The code stops a stolen password alone from reaching your set-up page,
+where the thief could add their own authenticator app.
+
+### 1. Write a policy
+
+A component with two methods (see `interfaces/ITwoFactorEnrolmentPolicy.cfc`):
+
+```cfc
+component singleton {
+
+    property name="permissions" inject="PermissionService";
+
+    // True or false only. THROW when you cannot tell, such as when the database is
+    // down. Answering false then would log the user in on the password alone.
+    boolean function mustEnrol( required any user ) {
+        return permissions.userHas( arguments.user, "mustUseTwoFactor" );
+    }
+
+    // The address stored on the account. Never one from a form.
+    string function emailOf( required any user ) {
+        return arguments.user.getEmail();
+    }
+
+}
+```
+
+### 2. Name it in the settings
+
+```cfc
+moduleSettings = {
+    loginTwoFactor : { enrolmentPolicy : "TwoFactorPolicy" },
+    cblogin        : { twoFactor : { provider : "TwoFactorProvider@loginTwoFactor", enrolment : { event : "security.setUp" } } }
+};
+```
+
+`cblogin` calls `requiresEnrolment()` only while `twoFactor.enrolment.event` is set. While
+it is set, an empty `enrolmentPolicy` refuses every login (`loginTwoFactor.NoEnrolmentPolicy`),
+so set both together.
+
+### What happens at login
+
+- A user with a confirmed method logs in as before. They are never sent to set-up.
+- A user the policy names, with no confirmed method, sees one method on the code page:
+  "Email to e•••@example.com", with the id `email-proof`. The code goes to `emailOf()`.
+  After a right code, `cblogin` sends them to your set-up page. Build it with the
+  set-up calls above, then post to `cblogin`'s `/login/two-factor/finish/`.
+- The proof shares the user's send limit and lockout. It stays on the code page while the
+  user is at the send limit or locked, so it cannot be skipped by using those up.
+- A right proof code sets nothing up. It is never an email method, and never a way in for a
+  user who already has a method.
+- When emailed codes are the only set-up you offer (`canEnrol()` is false for `totp` and
+  `sms`), there is no proof code: setting up emailed codes to the account's address is
+  the same proof. Offer set-up to the account's own address then, not a typed one.
+- When the policy throws, or answers anything but true or false, the login is refused.
+
+The proof is sent by the `senders.email` sender with the method id `email-proof`.
+
 ## The `onTwoFactorEnrolled` event
 
 Announced each time a user goes from having no 2FA to having it, including after a reset.

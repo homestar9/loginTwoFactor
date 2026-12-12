@@ -18,7 +18,7 @@ component extends="tests.resources.BaseSpec" {
      * whether or not the storage is rolled back.
      */
     private void function forgetHarnessUsers() {
-        var ids = [ "1", "3", "0b6d7c1e-52f4-4a57-9d0e-6f1d2c3b4a59" ];
+        var ids = [ "1", "3", "4", "0b6d7c1e-52f4-4a57-9d0e-6f1d2c3b4a59" ];
         for ( var id in ids ) {
             storage.deleteUser( id );
         }
@@ -1036,6 +1036,153 @@ component extends="tests.resources.BaseSpec" {
                     expect( service.confirmReplacement( user, "email", "123456" ) ).toBeFalse();
                     expect( service.confirmReplacement( user, "totp", "123456" ) ).toBeFalse();
                     expect( storage.getUser( "3" ).failedCount ).toBe( 0 );
+                } );
+
+            } );
+
+            describe( "required set-up at login", function() {
+
+                beforeEach( function() {
+                    sender = enableSentMethods( service );
+                    service.getSettings().enrolmentPolicy = "TestEnrolmentPolicy";
+                    policy = getInstance( "TestEnrolmentPolicy" ).reset();
+                    policy.mustEnrolUsernames = [ "enrol@domain.com", "twofactor@domain.com" ];
+                    newcomer = harnessUser( "enrol@domain.com" );
+                } );
+
+                afterEach( function() {
+                    getInstance( "TestEnrolmentPolicy" ).reset();
+                } );
+
+                it( "requires set-up only from a user the policy names who has no confirmed method", function() {
+                    expect( service.requiresEnrolment( newcomer ) ).toBeTrue();
+                    expect( service.requiresEnrolment( harnessUser( "admin@domain.com" ) ) ).toBeFalse();
+
+                    enrolSent( service, newcomer, clock, "sms", "+14155550142" );
+                    expect( service.requiresEnrolment( newcomer ) ).toBeFalse( "An enrolled user sent to set-up again can never log in." );
+                } );
+
+                it( "throws, never answers false, when the answer cannot be trusted", function() {
+                    policy.failing = true;
+                    expect( function() {
+                        service.requiresEnrolment( newcomer );
+                    } ).toThrow( "harness.StorageDown" );
+
+                    policy.failing = false;
+                    policy.answer  = "yes";
+                    expect( function() {
+                        service.requiresEnrolment( newcomer );
+                    } ).toThrow( "loginTwoFactor.EnrolmentPolicyProblem" );
+
+                    policy.answer = "";
+                    service.getSettings().enrolmentPolicy = "";
+                    expect( function() {
+                        service.requiresEnrolment( newcomer );
+                    } ).toThrow( "loginTwoFactor.NoEnrolmentPolicy" );
+
+                    service.getSettings().enrolmentPolicy = "TestEnrolmentPolicy";
+                    var broken = createStub();
+                    broken.$( "getUser" ).$throws( type = "harness.StorageDown", message = "The storage is down." );
+                    service.setStorage( broken );
+                    expect( function() {
+                        service.requiresEnrolment( newcomer );
+                    } ).toThrow( "harness.StorageDown" );
+                } );
+
+                it( "offers the proof method, with the account's address masked", function() {
+                    var proof = service.getProofMethod( newcomer );
+
+                    expect( proof.id ).toBe( "email-proof" );
+                    expect( proof.destination ).toBe( getInstance( "SentCodes@loginTwoFactor" ).mask( "email", "enrol@domain.com" ) );
+                } );
+
+                it( "offers no proof method without a policy, to an enrolled user, or on an email-only site", function() {
+                    expect( service.getProofMethod( harnessUser( "admin@domain.com" ) ) ).toBeEmpty();
+
+                    service.getSettings().enrolmentPolicy = "";
+                    policy.failing = true;
+                    expect( service.getProofMethod( newcomer ) ).toBeEmpty( "Without a policy nothing is asked, so a login without required set-up is unchanged." );
+                    service.getSettings().enrolmentPolicy = "TestEnrolmentPolicy";
+                    policy.failing = false;
+
+                    service.getSettings().methods.totp = false;
+                    service.getSettings().methods.sms  = false;
+                    expect( service.getProofMethod( newcomer ) ).toBeEmpty( "Setting up emailed codes is the same proof." );
+                    service.getSettings().methods.totp = true;
+
+                    enrol( service, newcomer, clock );
+                    expect( service.getProofMethod( newcomer ) ).toBeEmpty();
+                } );
+
+                it( "emails a proof code to the account's own address, which works once", function() {
+                    expect( service.sendCode( newcomer, "email-proof" ) ).toBeTrue();
+                    expect( sender.sends[ sender.sends.len() ].destination ).toBe( "enrol@domain.com" );
+                    expect( sender.sends[ sender.sends.len() ].methodId ).toBe( "email-proof" );
+
+                    var code = sender.lastCode();
+                    expect( service.verifyCode( newcomer, "email-proof", code ) ).toBeTrue();
+                    expect( service.verifyCode( newcomer, "email-proof", code ) ).toBeFalse( "A proof code works once." );
+                } );
+
+                it( "never counts a passed proof as a method", function() {
+                    service.sendCode( newcomer, "email-proof" );
+                    var code = sender.lastCode();
+
+                    expect( service.verifyCode( newcomer, "email", code ) ).toBeFalse( "A proof code must not log in as an email method." );
+                    expect( service.verifyCode( newcomer, "email-proof", code ) ).toBeTrue();
+
+                    expect( service.requiresEnrolment( newcomer ) ).toBeTrue();
+                    expect( service.getStatus( newcomer ).enabled ).toBeFalse();
+                    expect( service.getActiveMethodIds( newcomer ) ).toBeEmpty();
+                    expect( function() {
+                        service.confirmEnrolment( newcomer, "email-proof", code );
+                    } ).toThrow( "loginTwoFactor.UnknownMethod" );
+                } );
+
+                it( "keeps offering the proof while the user is at the send limit or locked out", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        expect( service.sendCode( newcomer, "email-proof" ) ).toBeTrue( "send #i#" );
+                    }
+                    expect( service.sendCode( newcomer, "email-proof" ) ).toBeFalse( "The proof shares the user's send limit." );
+                    expect( service.getProofMethod( newcomer ) ).notToBeEmpty( "An empty list would skip the proof." );
+
+                    var code  = sender.lastCode();
+                    var wrong = code == "000000" ? "111111" : "000000";
+                    for ( var i = 1; i <= 5; i++ ) {
+                        expect( service.verifyCode( newcomer, "email-proof", wrong ) ).toBeFalse();
+                    }
+                    expect( service.verifyCode( newcomer, "email-proof", code ) ).toBeFalse( "Each try is counted before the check, so a locked user's right code is refused." );
+                    expect( service.getProofMethod( newcomer ) ).notToBeEmpty();
+                    expect( service.sendCode( newcomer, "email-proof" ) ).toBeFalse();
+                } );
+
+                it( "keeps the last proof code working when a send is refused at the limit", function() {
+                    for ( var i = 1; i <= 5; i++ ) {
+                        service.sendCode( newcomer, "email-proof" );
+                    }
+                    var code = sender.lastCode();
+
+                    expect( service.sendCode( newcomer, "email-proof" ) ).toBeFalse();
+                    expect( service.verifyCode( newcomer, "email-proof", code ) ).toBeTrue( "A refused send must not wipe the code the user already has." );
+                } );
+
+                it( "is never a way in for a user with a confirmed method", function() {
+                    var enrolled = harnessUser();
+                    enrolSent( service, enrolled, clock, "sms", "+14155550142" );
+                    sender.reset();
+
+                    expect( service.sendCode( enrolled, "email-proof" ) ).toBeFalse();
+                    expect( sender.sends ).toBeEmpty();
+                    expect( service.verifyCode( enrolled, "email-proof", "123456" ) ).toBeFalse();
+                    expect( storage.getUser( "3" ).failedCount ).toBe( 0 );
+                } );
+
+                it( "sends nothing when the account has no usable address", function() {
+                    policy.address = "not an address";
+
+                    expect( service.sendCode( newcomer, "email-proof" ) ).toBeFalse();
+                    expect( sender.sends ).toBeEmpty();
+                    expect( service.getProofMethod( newcomer ).destination ).toBe( "" );
                 } );
 
             } );

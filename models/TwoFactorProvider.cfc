@@ -5,8 +5,8 @@
  *
  *     moduleSettings.cblogin.twoFactor.provider = "TwoFactorProvider@loginTwoFactor"
  *
- * It has the three methods of `cblogin.interfaces.ITwoFactorProvider`, with the same
- * signatures, but does not declare `implements`: `cblogin` only calls the methods, and
+ * It has the three methods of `cblogin.interfaces.ITwoFactorProvider`, and the one of
+ * `cblogin.interfaces.ITwoFactorEnrolment`, with the same signatures, but does not declare `implements`: `cblogin` only calls the methods, and
  * leaving the declaration out lets this module load in an application without `cblogin`.
  *
  * It is deliberately thin. The rules (lockout, single use, send limit, key rotation) live
@@ -26,6 +26,10 @@ component singleton accessors="true" {
      *
      * Returns the methods this user can use right now, best first, recovery codes last.
      * An empty array means the user has not set up two-factor and logs in as before.
+     *
+     * A user with no method whom the `enrolmentPolicy` requires to set up gets one method
+     * instead: "email-proof", a code emailed to the account's own address. See
+     * TwoFactorService.getProofMethod().
      *
      * A person who only knows the password can see these labels, so an email address or
      * phone number appears only masked ("Text message to **** 42", with bullets).
@@ -73,7 +77,36 @@ component singleton accessors="true" {
             }
         }
 
+        // A user who must set up 2FA at login first proves they can read the account's mailbox.
+        if ( methods.isEmpty() ) {
+            var proof = variables.service.getProofMethod( arguments.user );
+            if ( !proof.isEmpty() ) {
+                var address = len( proof.destination ) ? proof.destination : "your account's email address";
+                methods.append( {
+                    "id"        : proof.id,
+                    "label"     : "Email to #address#",
+                    "prompt"    : "To confirm it's you, enter the 6-digit code we emailed to #address#.",
+                    "delivered" : true,
+                    "numeric"   : true
+                } );
+            }
+        }
+
         return methods;
+    }
+
+    /**
+     * requiresEnrolment
+     *
+     * For cblogin's required set-up at login (`cblogin.interfaces.ITwoFactorEnrolment`).
+     * True when this user must set up a method before the login ends. Throws when the
+     * answer cannot be trusted. See TwoFactorService.requiresEnrolment().
+     *
+     * @user    The user who passed the first step (the host's user object).
+     * @context How the user got this far. The answer is the same for every way in.
+     */
+    boolean function requiresEnrolment( required any user, required struct context ) {
+        return variables.service.requiresEnrolment( arguments.user );
     }
 
     /**

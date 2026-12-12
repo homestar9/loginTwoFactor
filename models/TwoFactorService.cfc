@@ -38,6 +38,9 @@ component singleton accessors="true" {
     // Best first: the order methods are offered at login.
     variables.REAL_METHODS = [ "totp", "sms", "email" ];
     variables.SENT_METHODS = [ "sms", "email" ];
+    // The emailed code that proves a must-enrol user can read the account's mailbox before
+    // set-up at login. Never a real method: passing it enrols nothing.
+    variables.PROOF_METHOD = "email-proof";
 
     /**
      * getStatus
@@ -555,19 +558,79 @@ component singleton accessors="true" {
     }
 
     /**
+     * requiresEnrolment
+     *
+     * For cblogin's required set-up at login. Returns true when this user must set up a
+     * two-factor method before the login can end: they have no confirmed method and the
+     * host's `enrolmentPolicy` says they must. Returns false for a user with a confirmed method.
+     *
+     * Throws, and so refuses the login, whenever the answer cannot be trusted. Answering
+     * false then would log the user in on the password alone:
+     *  - `loginTwoFactor.InvalidUser`            the user has no usable id
+     *  - `loginTwoFactor.NoEnrolmentPolicy`      the `enrolmentPolicy` setting is empty
+     *  - `loginTwoFactor.EnrolmentPolicyProblem` the policy answered something other than true or false
+     *  - whatever the storage or the policy throws
+     *
+     * @user The host's user object.
+     */
+    boolean function requiresEnrolment( required any user ) {
+        var record = getStorageInstance().getUser( requireId( arguments.user ) );
+        if ( isEnrolled( record ) ) {
+            return false;
+        }
+        return policyRequires( arguments.user );
+    }
+
+    /**
+     * getProofMethod
+     *
+     * The proof method to offer at login, as `{ id : "email-proof", destination }` with the
+     * account's address masked, or `{}` when there is none to offer. There is one only for a
+     * user with no confirmed method whom the `enrolmentPolicy` requires to set up, and only
+     * when the site offers a set-up other than emailed codes (setting up emailed codes is
+     * the same proof). It is offered even while the user is locked or at the send limit, so
+     * the proof cannot be skipped by using those up.
+     *
+     * With `enrolmentPolicy` empty it returns `{}` without asking anything. Otherwise it
+     * throws when the storage or the policy fails, as requiresEnrolment() does.
+     *
+     * @user The host's user object.
+     */
+    struct function getProofMethod( required any user ) {
+        if ( !needsProof() ) {
+            return {};
+        }
+        var userId = idOf( arguments.user );
+        if ( !len( userId ) || isEnrolled( getStorageInstance().getUser( userId ) ) || !policyRequires( arguments.user ) ) {
+            return {};
+        }
+        return {
+            "id"          : variables.PROOF_METHOD,
+            "destination" : variables.sentCodes.mask( "email", proofAddress( arguments.user ) )
+        };
+    }
+
+    /**
      * sendCode
      *
      * Sends a new code for a confirmed "sms" or "email" method, at login. The new code
      * replaces any code sent before. Returns true when the code was handed to the sender.
      *
+     * For "email-proof" (see getProofMethod()) it emails a code to the account's own
+     * address, from the policy's emailOf(). The proof shares the user's send limit and lockout.
+     *
      * Returns false, without throwing, when the user has no such confirmed method, is
      * locked out, has reached the send limit (`sendLimit`), or when the sender is not ready
-     * or fails. Only a storage failure throws.
+     * or fails. Only a storage failure (or, for "email-proof", a policy failure) throws.
      *
      * @user     The host's user object.
-     * @methodId "sms" or "email".
+     * @methodId "sms", "email" or "email-proof".
      */
     boolean function sendCode( required any user, required string methodId ) {
+        if ( arguments.methodId == variables.PROOF_METHOD ) {
+            return sendProofCode( arguments.user );
+        }
+
         var userId = idOf( arguments.user );
         if ( !len( userId ) || !isSentMethod( arguments.methodId ) ) {
             return false;
@@ -602,7 +665,10 @@ component singleton accessors="true" {
      * login. Nothing is counted against the user in that case.
      *
      * @user     The host's user object.
-     * @methodId The method the code is for: "totp", "sms", "email" or "recovery".
+     * "email-proof" is checked the same way (counted first, single use, expiring), only for
+     * a user with no confirmed method. A right proof code enrols nothing.
+     *
+     * @methodId The method the code is for: "totp", "sms", "email", "recovery" or "email-proof".
      * @code     The submitted code.
      */
     boolean function verifyCode( required any user, required string methodId, required string code ) {
@@ -614,6 +680,11 @@ component singleton accessors="true" {
         }
 
         var record = storage.getUser( userId );
+
+        if ( arguments.methodId == variables.PROOF_METHOD ) {
+            return verifyProofCode( userId, record, arguments.code );
+        }
+
         if ( !isEnrolled( record ) ) {
             return false;
         }
@@ -853,7 +924,143 @@ component singleton accessors="true" {
      * @methodId "sms" or "email".
      */
     private any function getSender( required string methodId ) {
-        return variables.wirebox.getInstance( variables.settings.senders[ arguments.methodId ] );
+        // The proof is an email, sent by the email sender.
+        var senderKey = arguments.methodId == variables.PROOF_METHOD ? "email" : arguments.methodId;
+        return variables.wirebox.getInstance( variables.settings.senders[ senderKey ] );
+    }
+
+    /**
+     * needsProof
+     *
+     * True when a must-enrol user has to pass the emailed proof before set-up: an
+     * `enrolmentPolicy` is set and the site offers a set-up other than emailed codes. When
+     * emailed codes are the only set-up, setting them up is the same proof. Reads no storage.
+     */
+    private boolean function needsProof() {
+        return len( variables.settings.enrolmentPolicy ) && ( canEnrol( "totp" ) || canEnrol( "sms" ) );
+    }
+
+    /**
+     * policyRequires
+     *
+     * Asks the host's `enrolmentPolicy` whether this user must set up two-factor. Returns a
+     * strict boolean, or throws `loginTwoFactor.NoEnrolmentPolicy` (no policy set) or
+     * `loginTwoFactor.EnrolmentPolicyProblem` (an answer other than true or false).
+     *
+     * @user The host's user object.
+     */
+    private boolean function policyRequires( required any user ) {
+        if ( !len( variables.settings.enrolmentPolicy ) ) {
+            throw(
+                type    = "loginTwoFactor.NoEnrolmentPolicy",
+                message = "Required set-up at login is on in cblogin, but the loginTwoFactor enrolmentPolicy setting is empty."
+            );
+        }
+
+        var answer = variables.wirebox.getInstance( variables.settings.enrolmentPolicy ).mustEnrol( arguments.user );
+
+        // "yes", 1 and the like are booleans to CFML, but a policy returning them is broken.
+        if (
+            isNull( answer ) || !isSimpleValue( answer ) || !isBoolean( answer ) ||
+            !( isInstanceOf( answer, "java.lang.Boolean" ) || compareNoCase( toString( answer ), "true" ) == 0 || compareNoCase( toString( answer ), "false" ) == 0 )
+        ) {
+            throw(
+                type    = "loginTwoFactor.EnrolmentPolicyProblem",
+                message = "The enrolmentPolicy's mustEnrol() must return true or false."
+            );
+        }
+
+        return answer ? true : false;
+    }
+
+    /**
+     * proofAddress
+     *
+     * The account's own email address from the policy's emailOf(), normalised, or "" when it
+     * is not a usable address. A proof code is never sent to an address from a form.
+     *
+     * @user The host's user object.
+     */
+    private string function proofAddress( required any user ) {
+        var address = variables.wirebox.getInstance( variables.settings.enrolmentPolicy ).emailOf( arguments.user );
+        try {
+            return variables.sentCodes.normaliseDestination( "email", isNull( address ) ? "" : address );
+        } catch ( any e ) {
+            if ( e.type != "loginTwoFactor.InvalidDestination" ) {
+                rethrow;
+            }
+            variables.log.error( "loginTwoFactor: user [#idOf( arguments.user )#] must set up two-factor, but the enrolmentPolicy's emailOf() gave no usable address, so no proof code can be sent." );
+            return "";
+        }
+    }
+
+    /**
+     * sendProofCode
+     *
+     * Emails a proof code to the account's own address. Returns false when no proof is
+     * offered to this user, they are locked or at the send limit, or the email failed.
+     *
+     * @user The host's user object.
+     */
+    private boolean function sendProofCode( required any user ) {
+        var userId = idOf( arguments.user );
+        if ( !len( userId ) || !needsProof() ) {
+            return false;
+        }
+
+        var storage = getStorageInstance();
+        var record  = storage.getUser( userId );
+        var now     = getEpochSeconds();
+
+        if ( isEnrolled( record ) || ( !record.isEmpty() && record.lockedUntil > now ) || !policyRequires( arguments.user ) ) {
+            return false;
+        }
+
+        var address = proofAddress( arguments.user );
+        if ( !len( address ) ) {
+            return false;
+        }
+
+        // A pending method row holds the code. It is never confirmed, so it never counts as
+        // a method. Write it only when it is missing or the address changed: writing it
+        // clears the code, and a send then refused by the limit would wipe the last good one.
+        if (
+            record.isEmpty() ||
+            !record.methods.keyExists( variables.PROOF_METHOD ) ||
+            destinationOf( record.methods[ variables.PROOF_METHOD ] ) != address
+        ) {
+            storage.savePendingMethod( userId, variables.PROOF_METHOD, "", "", now, address );
+        }
+        return issueCode( arguments.user, userId, variables.PROOF_METHOD, address );
+    }
+
+    /**
+     * verifyProofCode
+     *
+     * Checks a proof code. The attempt is counted BEFORE the check, as at login. Refused for
+     * a user with a confirmed method: a proof code is never a way in for them.
+     *
+     * @userId The user's storage id.
+     * @record What storage.getUser() returned.
+     * @code   The submitted code.
+     */
+    private boolean function verifyProofCode( required string userId, required struct record, required string code ) {
+        if ( arguments.record.isEmpty() || isEnrolled( arguments.record ) ) {
+            return false;
+        }
+
+        var storage = getStorageInstance();
+        var now     = getEpochSeconds();
+
+        if ( !registerAttempt( arguments.userId, now ) ) {
+            return false;
+        }
+        if ( !storage.consumeCode( arguments.userId, variables.PROOF_METHOD, variables.sentCodes.toHash( arguments.code ), now, false ) ) {
+            return false;
+        }
+
+        storage.clearFailures( arguments.userId );
+        return true;
     }
 
     /**

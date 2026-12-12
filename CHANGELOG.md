@@ -43,6 +43,12 @@ Keep this comment above [Unreleased]. Release commands use the notes below
 - Storage methods `savePendingReplacement()`, `saveReplacementCode()`,
   `consumeReplacementCode()` and `confirmReplacementSecret()`, with specs in the storage
   compliance test.
+- Required set-up at login, for `cblogin` 4.2.0's `ITwoFactorEnrolment`. The provider
+  has `requiresEnrolment()`, and the new `enrolmentPolicy` setting names your component
+  that says who must set up 2FA. Such a user first gets an `email-proof` code emailed to
+  the account's own address, so a password alone cannot reach set-up. See "Required
+  set-up at login" in `docs/enrolment-screens.md`. Off until you set `enrolmentPolicy`.
+- `TwoFactorService.requiresEnrolment()` and `getProofMethod()`.
 
 ### Fixed
 

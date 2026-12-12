@@ -105,6 +105,10 @@ account area that calls the module's service. The guide
 [Building the set-up screen](docs/enrolment-screens.md) walks through it with code you can
 copy.
 
+To make some users set up 2FA during the login, before they are logged in, see
+[Required set-up at login](docs/enrolment-screens.md#required-set-up-at-login). It needs
+`cblogin` 4.2.0 and the `enrolmentPolicy` setting.
+
 ### 5. Delete remember-me cookies when a user turns 2FA on
 
 If you use `cblogin`'s remember-me feature, a cookie saved before a user turned 2FA on would

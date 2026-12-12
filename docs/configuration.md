@@ -35,6 +35,7 @@ moduleSettings = {
 | `methods.recovery` | `true` | Whether users are given recovery codes when they turn 2FA on. |
 | `methods.email` | `false` | Whether users may set up codes sent by email. See [Codes sent by email and text message](sent-codes.md). |
 | `methods.sms` | `false` | Whether users may set up codes sent by text message. |
+| `enrolmentPolicy` | `""` | The WireBox name of your component that says who must set up 2FA at login. Empty: nobody is required. See [Required set-up at login](enrolment-screens.md#required-set-up-at-login). |
 | `senders.email` | `MailSender@loginTwoFactor` | The WireBox name of the component that emails codes. |
 | `senders.sms` | `TwilioSender@loginTwoFactor` | The WireBox name of the component that texts codes. Name your own to use another SMS company. |
 | `email.from` | `""` | The "from" address of emailed codes. Empty uses cbmailservices' default sender. |

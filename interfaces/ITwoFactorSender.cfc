@@ -27,7 +27,8 @@ interface {
      * Delivers one code. Returns true when the message was accepted for delivery.
      *
      * @user        The host's user object.
-     * @methodId    "email" or "sms".
+     * @methodId    "email", "sms", or "email-proof" for the code that confirms a user before
+     *              required set-up at login (sent by the `senders.email` sender).
      * @destination The email address, or the phone number in E.164 form ("+14155550123").
      * @code        The 6-digit code.
      */

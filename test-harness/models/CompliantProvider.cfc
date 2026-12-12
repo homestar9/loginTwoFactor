@@ -7,7 +7,7 @@
  */
 component
     extends="loginTwoFactor.models.TwoFactorProvider"
-    implements="cblogin.interfaces.ITwoFactorProvider"
+    implements="cblogin.interfaces.ITwoFactorProvider,cblogin.interfaces.ITwoFactorEnrolment"
     singleton
 {
 }

@@ -137,6 +137,25 @@ component extends="tests.resources.BaseSpec" {
                 } ).toThrow( "loginTwoFactor.EncryptionKeyProblem" );
             } );
 
+            it( "offers a user who must set up first only the emailed proof, masked, as a delivered method", function() {
+                enableSentMethods( service );
+                service.getSettings().enrolmentPolicy = "TestEnrolmentPolicy";
+                getInstance( "TestEnrolmentPolicy" ).reset().mustEnrolUsernames = [ "enrol@domain.com" ];
+
+                try {
+                    var methods = provider.getMethods( harnessUser( "enrol@domain.com" ), context );
+
+                    expect( methods.len() ).toBe( 1 );
+                    expect( methods[ 1 ].id ).toBe( "email-proof" );
+                    expect( methods[ 1 ].delivered ).toBeTrue();
+                    expect( methods[ 1 ].numeric ).toBeTrue();
+                    expect( serializeJSON( methods ) ).notToInclude( "enrol@" );
+                    expect( provider.requiresEnrolment( harnessUser( "enrol@domain.com" ), { "via" : "sso" } ) ).toBeTrue();
+                } finally {
+                    getInstance( "TestEnrolmentPolicy" ).reset();
+                }
+            } );
+
         } );
 
     }
