@@ -343,6 +343,23 @@ interface {
     );
 
     /**
+     * clearPendingReplacement
+     *
+     * Abandons a replacement started with savePendingReplacement(): empties every pending
+     * field (secret, key label, destination, code and its expiry) of the method. The
+     * confirmed secret, destination, login code and step are left untouched, so the method
+     * keeps working at login exactly as before. Does nothing when nothing is pending or the
+     * method is missing.
+     *
+     * Added in 0.5.0. A storage written for an earlier version lacks it, and only the cancel
+     * call (TwoFactorService.cancelReplacement()) needs it.
+     *
+     * @userId   The user's id.
+     * @methodId The method.
+     */
+    void function clearPendingReplacement( required string userId, required string methodId );
+
+    /**
      * countSecretsByKey
      *
      * Returns how many stored secrets each encryption key protects: `{ "<keyLabel>" : count }`.

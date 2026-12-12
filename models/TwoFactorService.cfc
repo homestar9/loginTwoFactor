@@ -422,6 +422,30 @@ component singleton accessors="true" {
     }
 
     /**
+     * cancelReplacement
+     *
+     * Abandons a replacement started with beginReplacement(): forgets the new secret or
+     * destination and the code sent for it. The confirmed method is left exactly as it was
+     * and keeps working at login. Does nothing when no replacement is waiting, or the user
+     * or method has nothing stored. Use it for a "Cancel" button on a change screen.
+     *
+     * Needs the storage method clearPendingReplacement(), added in 0.5.0.
+     *
+     * Throws `loginTwoFactor.UnknownMethod` when the method id is not "totp", "sms" or "email".
+     *
+     * @user     The host's user object.
+     * @methodId The method whose replacement to abandon.
+     */
+    void function cancelReplacement( required any user, required string methodId ) {
+        requireRealMethod( arguments.methodId );
+
+        var userId = idOf( arguments.user );
+        if ( len( userId ) ) {
+            getStorageInstance().clearPendingReplacement( userId, arguments.methodId );
+        }
+    }
+
+    /**
      * disableMethod
      *
      * Turns one method off for a user. Disabling the last real method removes everything
@@ -608,6 +632,82 @@ component singleton accessors="true" {
             "id"          : variables.PROOF_METHOD,
             "destination" : variables.sentCodes.mask( "email", proofAddress( arguments.user ) )
         };
+    }
+
+    /**
+     * getSetUpMethodIds
+     *
+     * The methods a user may set up during required set-up at login, best first: those
+     * canEnrol() allows, from "totp", "sms" and "email". "email" needs an `enrolmentPolicy`,
+     * because its code goes to the policy's emailOf() and never to a typed address.
+     *
+     * When the user skipped the emailed proof (see getProofMethod(): there is none unless
+     * the site offers a set-up other than emailed codes), only "email" is listed. Setting up
+     * emailed codes to the account's own address is then the proof. With no `enrolmentPolicy`
+     * there is no proof and no account address, so the list is empty. Reads no storage.
+     */
+    array function getSetUpMethodIds() {
+        var hasPolicy = len( variables.settings.enrolmentPolicy ) > 0;
+        var ids       = [];
+        for ( var methodId in variables.REAL_METHODS ) {
+            if ( !canEnrol( methodId ) ) {
+                continue;
+            }
+            if ( methodId == "email" ? hasPolicy : needsProof() ) {
+                ids.append( methodId );
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * isLocked
+     *
+     * True while the user is locked out after too many wrong codes, whether or not they
+     * have a confirmed method (getStatus() reports the lock only for an enrolled user).
+     *
+     * @user The host's user object.
+     */
+    boolean function isLocked( required any user ) {
+        var userId = idOf( arguments.user );
+        if ( !len( userId ) ) {
+            return false;
+        }
+        var record = getStorageInstance().getUser( userId );
+        return !record.isEmpty() && record.lockedUntil > getEpochSeconds();
+    }
+
+    /**
+     * getAccountAddress
+     *
+     * The account's own email address, from the `enrolmentPolicy`'s emailOf(), normalised.
+     * Set-up at login sends emailed codes only here, never to an address from a form.
+     *
+     * Throws `loginTwoFactor.NoEnrolmentPolicy` when no policy is set, and
+     * `loginTwoFactor.InvalidDestination` (with a message the user can be shown) when the
+     * account has no usable address.
+     *
+     * @user The host's user object.
+     */
+    string function getAccountAddress( required any user ) {
+        if ( !len( variables.settings.enrolmentPolicy ) ) {
+            throw(
+                type    = "loginTwoFactor.NoEnrolmentPolicy",
+                message = "Emailed codes at set-up go to the account's own address, but the loginTwoFactor enrolmentPolicy setting is empty."
+            );
+        }
+        var address = variables.wirebox.getInstance( variables.settings.enrolmentPolicy ).emailOf( arguments.user );
+        try {
+            return variables.sentCodes.normaliseDestination( "email", isNull( address ) ? "" : address );
+        } catch ( any e ) {
+            if ( e.type != "loginTwoFactor.InvalidDestination" ) {
+                rethrow;
+            }
+            throw(
+                type    = "loginTwoFactor.InvalidDestination",
+                message = "Your account has no email address a code can be sent to. Choose another way to receive codes."
+            );
+        }
     }
 
     /**

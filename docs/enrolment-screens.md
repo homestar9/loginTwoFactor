@@ -211,8 +211,19 @@ if ( twoFactor.confirmReplacement( auth.getUser(), "sms", rc.code ) ) {
 
 `confirmReplacement()` returns false for a wrong or expired code. For email and SMS each
 wrong code counts toward the lockout, as at set-up. Calling `beginReplacement()` again
-sends a new code, to the same or a new destination, and cancels the old one. There is no
-cancel call: an unfinished change is never used at login.
+sends a new code, to the same or a new destination, and cancels the old one.
+
+For a "Cancel" button, call `cancelReplacement()`:
+
+```cfc
+twoFactor.cancelReplacement( auth.getUser(), "sms" );
+```
+
+It forgets the new number, address or secret and the code sent for it. The method the user
+has now is left exactly as it was and keeps working at login. It does nothing when no change
+is waiting. An unfinished change is never used at login either way, so cancelling only tidies
+up: `getStatus()` then reports `replacing` as false. It needs the storage method
+`clearPendingReplacement()` (see [Storage](storage.md)).
 
 When your application lets a user change their account email address, and they use email
 codes, call `beginReplacement()` with the new address too. The module does not follow the
@@ -254,11 +265,18 @@ before the session starts, use required set-up at login.
 
 ## Required set-up at login
 
-`cblogin` 4.2.0 can hold a login until a user who must use 2FA has set up a method. You
-draw the set-up page; `cblogin` owns the login state and ends the login. This module
-answers `cblogin`'s question, "must this user set up first?", and supplies a code emailed
-to the account. The code stops a stolen password alone from reaching your set-up page,
-where the thief could add their own authenticator app.
+`cblogin` can hold a login until a user who must use 2FA has set up a method. `cblogin`
+owns the login state and ends the login. This module answers `cblogin`'s question, "must
+this user set up first?", and supplies a code emailed to the account. The code stops a
+stolen password alone from reaching the set-up page, where the thief could add their own
+authenticator app.
+
+From `cblogin` 4.3, `cblogin` draws the set-up page itself: turn on
+`twoFactor.enrolment.enabled` and leave `twoFactor.enrolment.event` empty. It asks this
+module's provider for plain data at each step (see "The set-up steps" below), so you write
+no set-up page at all. With `cblogin` 4.2, or to draw the page in your own style, set
+`twoFactor.enrolment.event` to your own handler instead and build it with the set-up calls
+above.
 
 ### 1. Write a policy
 
@@ -288,21 +306,22 @@ component singleton {
 ```cfc
 moduleSettings = {
     loginTwoFactor : { enrolmentPolicy : "TwoFactorPolicy" },
-    cblogin        : { twoFactor : { provider : "TwoFactorProvider@loginTwoFactor", enrolment : { event : "security.setUp" } } }
+    // cblogin 4.3: cblogin draws the set-up page.
+    cblogin        : { twoFactor : { provider : "TwoFactorProvider@loginTwoFactor", enrolment : { enabled : true } } }
+    // cblogin 4.2, or your own page: enrolment : { event : "security.setUp" }
 };
 ```
 
-`cblogin` calls `requiresEnrolment()` only while `twoFactor.enrolment.event` is set. While
-it is set, an empty `enrolmentPolicy` refuses every login (`loginTwoFactor.NoEnrolmentPolicy`),
-so set both together.
+While required set-up is on in `cblogin`, an empty `enrolmentPolicy` refuses every login
+(`loginTwoFactor.NoEnrolmentPolicy`), so set both together.
 
 ### What happens at login
 
 - A user with a confirmed method logs in as before. They are never sent to set-up.
 - A user the policy names, with no confirmed method, sees one method on the code page:
   "Email to e•••@example.com", with the id `email-proof`. The code goes to `emailOf()`.
-  After a right code, `cblogin` sends them to your set-up page. Build it with the
-  set-up calls above, then post to `cblogin`'s `/login/two-factor/finish/`.
+  After a right code, `cblogin` shows the set-up page: its own (4.3), or yours. Your own
+  page uses the set-up calls above, then posts to `cblogin`'s `/login/two-factor/finish/`.
 - The proof shares the user's send limit and lockout. It stays on the code page while the
   user is at the send limit or locked, so it cannot be skipped by using those up.
 - A right proof code sets nothing up. It is never an email method, and never a way in for a
@@ -313,6 +332,57 @@ so set both together.
 - When the policy throws, or answers anything but true or false, the login is refused.
 
 The proof is sent by the `senders.email` sender with the method id `email-proof`.
+
+### The set-up steps
+
+`cblogin` 4.3's own set-up page calls three provider methods (its optional interface
+`ITwoFactorEnrolmentSteps`). Each returns plain data, never HTML. You do not call them
+yourself; this is what they return, for reading `cblogin`'s page or writing your own.
+
+`getEnrolmentMethods( user, context )` lists what the user may set up, best first:
+
+```cfc
+[
+    { id : "totp",  label : "Authenticator app", description : "...", destination : "",      recommended : true  },
+    { id : "sms",   label : "Text message",      description : "...", destination : "phone", recommended : false },
+    { id : "email", label : "Email",             description : "...", destination : "email", recommended : false }
+]
+```
+
+- A method is listed only while `canEnrol()` is true for it.
+- `destination` "phone" means the page asks for a number first. "email" means nothing is
+  asked: the code goes to the account's own address, from the policy's `emailOf()`.
+- When emailed codes are the only set-up on offer, the user skipped the emailed proof, and
+  only "email" is listed: setting it up is the proof.
+- With no `enrolmentPolicy` the list is empty, because nobody was asked for the proof.
+
+`startEnrolment( user, methodId, destination = "" )` starts one method and returns the step
+to show. It calls `beginEnrolment()`, so the same errors apply.
+
+```cfc
+// "totp": show otpAuthUri as a QR code and secret as text.
+{ kind : "scan", methodId : "totp", title, prompt, secret, otpAuthUri,
+  numeric : true, canResend : false, sent : false, destination : "" }
+
+// "sms" and "email": a code was sent.
+{ kind : "code", methodId, title, prompt, destination : "•••• 42", sent,
+  canResend : true, numeric : true, secret : "", otpAuthUri : "" }
+```
+
+- `destination` is masked. `sent` is false when the code could not be sent, for example at
+  the send limit. Calling `startEnrolment()` again is the Resend button.
+- "email" ignores the `destination` argument and sends only to `emailOf()`. "sms" sends to
+  the typed number.
+- A number or account address that cannot be used throws `loginTwoFactor.InvalidDestination`.
+  Its message can be shown to the user.
+
+`confirmEnrolment( user, methodId, code )` checks the code and returns
+`{ confirmed, message, recoveryCodes }`:
+
+- `message` is "" on success. Otherwise it is a short reason to show: a wrong or expired
+  code, too many wrong codes (the lockout), or nothing waiting to be confirmed.
+- `recoveryCodes` holds new recovery codes only when this is the user's first confirmed
+  method, as with `TwoFactorService.confirmEnrolment()`. It is empty otherwise.
 
 ## The `onTwoFactorEnrolled` event
 

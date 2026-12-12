@@ -516,6 +516,26 @@ component singleton {
     }
 
     /**
+     * clearPendingReplacement
+     *
+     * @userId   The user's id.
+     * @methodId The method.
+     */
+    void function clearPendingReplacement( required string userId, required string methodId ) {
+        queryExecute(
+            "UPDATE #tableName( "Method" )#
+             SET pendingSecret = NULL, pendingKeyLabel = NULL, pendingDestination = NULL,
+                 pendingCodeHash = NULL, pendingCodeExpiresAt = 0
+             WHERE userId = :userId AND methodId = :methodId",
+            {
+                userId   : stringParam( arguments.userId ),
+                methodId : stringParam( arguments.methodId )
+            },
+            options()
+        );
+    }
+
+    /**
      * countSecretsByKey
      */
     struct function countSecretsByKey() {

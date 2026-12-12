@@ -461,6 +461,21 @@ component singleton {
     }
 
     /**
+     * clearPendingReplacement
+     *
+     * @userId   The user's id.
+     * @methodId The method.
+     */
+    void function clearPendingReplacement( required string userId, required string methodId ) {
+        lock name="loginTwoFactor-memory-storage" type="exclusive" timeout="10" {
+            var method = findMethod( arguments.userId, arguments.methodId );
+            if ( !method.isEmpty() ) {
+                clearReplacement( method );
+            }
+        }
+    }
+
+    /**
      * countSecretsByKey
      */
     struct function countSecretsByKey() {

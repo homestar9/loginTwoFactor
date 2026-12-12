@@ -635,6 +635,40 @@ component extends="tests.resources.BaseSpec" {
                     expect( storage.confirmReplacementSecret( userId, "totp", "new-secret", 80 ) ).toBeFalse();
                 } );
 
+                it( "clearPendingReplacement() abandons a replacement and keeps the confirmed method working", function() {
+                    storage.saveCode( userId, "sms", codeA, 1600 );
+                    storage.savePendingReplacement( userId, "sms", "", "", "+447700900123" );
+                    storage.saveReplacementCode( userId, "sms", codeB, 1600 );
+                    storage.savePendingReplacement( userId, "totp", "new-secret", "label002", "" );
+
+                    storage.clearPendingReplacement( userId, "sms" );
+                    storage.clearPendingReplacement( userId, "totp" );
+
+                    var record = storage.getUser( userId );
+
+                    expect( record.methods.sms.pendingDestination ).toBe( "" );
+                    expect( record.methods.sms.destination ).toBe( "+14155550142" );
+                    expect( record.methods.sms.confirmedAt ).toBe( 1010 );
+                    expect( record.methods.totp.pendingSecret ).toBe( "" );
+                    expect( record.methods.totp.pendingKeyLabel ).toBe( "" );
+                    expect( record.methods.totp.secret ).toBe( "old-secret" );
+                    expect( record.methods.totp.keyLabel ).toBe( "label001" );
+                    expect( record.methods.totp.lastStep ).toBe( 40 );
+                    expect( storage.consumeReplacementCode( userId, "sms", codeB, 1100 ) ).toBeFalse( "A cancelled replacement's code must not swap anything in." );
+                    expect( storage.confirmReplacementSecret( userId, "totp", "new-secret", 60 ) ).toBeFalse( "A cancelled secret must not swap in." );
+                    expect( storage.consumeCode( userId, "sms", codeA, 1100, true ) ).toBeTrue( "The old number's login code must still work." );
+                } );
+
+                it( "clearPendingReplacement() does nothing when nothing is pending or the method is missing", function() {
+                    storage.clearPendingReplacement( userId, "sms" );
+                    storage.clearPendingReplacement( userId, "email" );
+                    storage.clearPendingReplacement( other, "sms" );
+
+                    expect( storage.getUser( userId ).methods.sms.destination ).toBe( "+14155550142" );
+                    expect( storage.getUser( userId ).methods ).notToHaveKey( "email" );
+                    expect( storage.getUser( other ) ).toBeEmpty();
+                } );
+
             } );
 
             describe( "moving secrets to another key", function() {
